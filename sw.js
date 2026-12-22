@@ -39,7 +39,7 @@
 // thing that invalidates the precache -- unrelated to the game's own
 // GameConfig.build stamp, which exists for a human to read, not for cache
 // invalidation.
-const VERSION = "2026-09-26-story-18";
+const VERSION = "2026-12-22-drained-rivers";
 const SHELL_CACHE = `km-shell-${VERSION}`;
 
 // Exactly the <script src> list index.html loads, plus the handful of
@@ -62,8 +62,10 @@ const SHELL_FILES = [
   "/js/data/race-names.js",
   "/js/data/terrain.js",
   "/js/data/units.js",
+  "/js/data/battle-fx.js",
   "/js/data/sfx-actions.js",
   "/js/data/sfx-manifest.js",
+  "/js/data/sprite-file-manifest.js",
   "/js/data/unit-names.js",
   "/js/data/quips.js",
   "/js/data/riddles.js",
@@ -77,6 +79,7 @@ const SHELL_FILES = [
   "/js/data/story/barks-events.js",
   "/js/data/story/shared.js",
   "/js/data/story/shared-duels.js",
+  "/js/data/story/shared-rescues.js",
   "/js/data/window-lights.js",
   "/js/engine/worldgen.js",
   "/js/engine/influence.js",
@@ -98,7 +101,12 @@ const SHELL_FILES = [
   "/js/audio/sfx.js",
   "/js/ui/motion.js",
   "/js/ui/sprites.js",
+  "/js/ui/battlefx.js",
   "/js/ui/overlays.js",
+  "/js/ui/mapstyle.js",
+  "/js/ui/rivers.js",
+  "/js/ui/landscape.js",
+  "/js/ui/shadows.js",
   "/js/ui/render.js",
   "/js/ui/daynight.js",
   "/js/ui/daynight-clock.js",

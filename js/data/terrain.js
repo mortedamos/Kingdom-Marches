@@ -111,6 +111,82 @@ window.GameData.TERRAIN = {
 
 window.GameData.TERRAIN_LIST = Object.keys(window.GameData.TERRAIN);
 
+/**
+ * Where the individual objects are inside the terrain tile art, so that
+ * js/ui/landscape.js can lift them out and scatter them (2026-12-22). All
+ * positions are pixels in a 64x64 frame, whatever size the PNG really is.
+ * REDRAWING A TILE LISTED HERE MEANS RE-CHECKING ITS ENTRY.
+ */
+window.GameData.TERRAIN_DECALS = {
+  // Flat ground each terrain is painted on, sampled from the art. Forest is
+  // the exception: its art stands on plains-green, darkened here to a forest
+  // floor so a wood still reads as one where the trees thin out.
+  ground: {
+    desert: "#d3b069", tundra: "#e9eaea", plains: "#70a94c", swamp: "#59663a",
+    forest: "#5b9445", hills: "#9da65a", mountains: "#8c8366",
+  },
+  // Terrains whose own surface detail (tufts, dunes, drifts) is kept. weights:
+  // share of tiles showing variant _1, _2, _3; any remainder is left bare. The
+  // variants with a cactus or a boulder in the middle are landmarks, so rare.
+  // drift: how far, in tiles, the detail may shift off its tile. Only for art
+  // whose marks don't run to the frame edge.
+  textured: {
+    desert: { weights: [0.84, 0.08, 0.08] },
+    tundra: { weights: [0.8, 0.1, 0.1] },
+    plains: { weights: [0.22, 0.28, 0.25], drift: 0.45 },
+  },
+  // Single trees: crown center and radius, and the foot of the trunk. Only
+  // trees at the front of their clump, which nothing overlaps.
+  trees: [
+    { variant: 1, cx: 14.6, cy: 41, r: 9.2, foot: 53 },
+    { variant: 1, cx: 47.8, cy: 41, r: 9.4, foot: 53 },
+    { variant: 2, cx: 23.6, cy: 40.4, r: 8, foot: 52 },
+    { variant: 3, cx: 50.8, cy: 27, r: 9, foot: 38 },
+  ],
+  treeTints: [null, "rgba(196,204,70,0.15)", "rgba(8,46,52,0.2)"],
+  // Pools in a swamp, painted by landscape.js rather than lifted from art:
+  // mud rim, water, then a sheen in the deeper middle, as [colour, opacity].
+  bog: [["#434a2b", 0.8], ["#47604a", 1], ["#7f9a72", 0.38]],
+  // How a river looks on each terrain, painted by landscape.js: the ground
+  // around it (and how strongly), its banks, the water, the same in shadow, and
+  // the light on it. Water takes some of its color from the land it crosses.
+  // Then what grows or lies along the banks: `stones` is the share of stones,
+  // the rest are reeds or scrub.
+  river: {
+    plains: { ground: "#4f8d3d", groundAlpha: 0.6, bank: "#5f7038", water: "#45889a", shade: "#2c6070", light: "#8dbfc6",
+      stones: 0.15, stone: "#8d8d7c", stoneTop: "#b3b2a0", reed: "#3f6f2c", reedLight: "#86ae4c" },
+    forest: { ground: "#3f6f35", groundAlpha: 0.6, bank: "#3f4d29", water: "#397680", shade: "#1f4c56", light: "#74a9a8",
+      stones: 0.25, stone: "#737867", stoneTop: "#969b86", reed: "#2f5a28", reedLight: "#6b9640" },
+    hills: { ground: "#7c933f", groundAlpha: 0.6, bank: "#6d6e3c", water: "#4a8693", shade: "#305f6c", light: "#90bcc0",
+      stones: 0.55, stone: "#8f8c70", stoneTop: "#b8b495", reed: "#5f7430", reedLight: "#a3ad58" },
+    mountains: { ground: "#706b54", groundAlpha: 0.6, bank: "#585444", water: "#528a9b", shade: "#345f70", light: "#aacdd3",
+      stones: 0.95, stone: "#8b8371", stoneTop: "#b9b1a0", reed: "#6f6f48", reedLight: "#8f8e60" },
+    desert: { ground: "#949a4b", groundAlpha: 0.65, bank: "#8d7643", water: "#4c8f96", shade: "#336a70", light: "#a0cbc6",
+      stones: 0.2, stone: "#a98f5f", stoneTop: "#cdb37c", reed: "#6d7f34", reedLight: "#a4ad50" },
+    tundra: { ground: "#c0d2da", groundAlpha: 0.75, bank: "#a0b5c0", water: "#5f9cb2", shade: "#41788e", light: "#cbe3eb",
+      stones: 0.6, stone: "#98a3a8", stoneTop: "#dde5e8", reed: "#8a9a8a", reedLight: "#b4bfae" },
+    swamp: { ground: "#464f2c", groundAlpha: 0.6, bank: "#3a4027", water: "#4a6f60", shade: "#304d42", light: "#8aa585",
+      stones: 0.05, stone: "#5f6449", stoneTop: "#7c8262", reed: "#38491f", reedLight: "#7d8a45" },
+  },
+  // Whole objects. foot is the point that stands on the ground.
+  objects: {
+    swampTree: [
+      { terrain: "swamp", variant: 2, foot: [31, 49] },
+      { terrain: "swamp", variant: 3, foot: [33, 47] },
+    ],
+    mound: [
+      { terrain: "hills", variant: 1, foot: [32, 40] },
+      { terrain: "hills", variant: 2, foot: [30, 40] },
+      { terrain: "hills", variant: 3, foot: [34, 40] },
+    ],
+    peak: [
+      { terrain: "mountains", variant: 1, foot: [30, 43] },
+      { terrain: "mountains", variant: 2, foot: [32, 44] },
+      { terrain: "mountains", variant: 3, foot: [31, 42] },
+    ],
+  },
+};
+
 // Resource layer: flat bonus yield on top of base terrain, restricted to terrain types.
 // iconScale: presentation-only multiplier applied to the tile-icon sprite at
 // render time (see render.js) -- sprite art itself is a fixed unit-size

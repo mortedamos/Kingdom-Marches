@@ -3,11 +3,12 @@
  * -------------------------------
  * Two brief, unrelated cosmetics, both fired from ai.js's
  * otherCivRemoveDeadUnit (the single chokepoint every combat-kill path
- * funnels a dead unit through) -- queued at (x, y) rather than anchored to
- * a unit/tile object, since the unit is already gone from civ.units by the
- * time either fires:
+ * funnels a dead unit through) -- queued with everything needed to draw
+ * them, since the unit is already gone from civ.units by the time either
+ * fires:
  *
- *   - Death effect: a puff-of-smoke-resolving-into-a-skull, on every death.
+ *   - Death effect: the unit falls and crumbles to dust (or sinks, crashes,
+ *     fades -- see data/battle-fx.js's DEATH_FX), on every death.
  *   - Chest drop: a quick "just fell to the ground" cosmetic, only on the
  *     (chance-gated) deaths that actually drop a Treasure Chest -- see
  *     ai.js's maybeSpawnDeathChest.
@@ -22,8 +23,9 @@ window.GameEngine = window.GameEngine || {};
 (function () {
   let pendingDeathEffectEvents = [];
 
-  function spawnDeathEffect(x, y) {
-    pendingDeathEffectEvents.push({ x, y });
+  /** `drowned`: it died in open water (its bridge or carrier went down). */
+  function spawnDeathEffect(unit, raceId, drowned = false) {
+    pendingDeathEffectEvents.push({ x: unit.x, y: unit.y, unit, raceId, drowned });
   }
 
   function drainDeathEffectEvents() {

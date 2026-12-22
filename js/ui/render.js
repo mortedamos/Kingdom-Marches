@@ -46,6 +46,15 @@ window.UI = window.UI || {};
   // this file's own update*/drain* functions, so with 3D as the default view
   // those event queues grew unbounded and nothing animated in 3D at all).
   const overlays = window.UI.overlays;
+  // Territory borders, fog and land light -- the whole-map layers.
+  const mapstyle = window.UI.mapstyle;
+  // Land terrain as one continuous picture. When it can't draw, the per-tile
+  // terrain sprites below take over.
+  const landscape = window.UI.landscape;
+  // The rivers in it -- see rivers.js.
+  const rivers = window.UI.rivers;
+  // What everything standing on the map casts on the ground.
+  const shadows = window.UI.shadows;
 
   /**
    * Units move instantly in game logic (a whole turn resolves in one call),
@@ -180,11 +189,16 @@ window.UI = window.UI || {};
   // Stable pseudo-random horizontal slot (0=left, 1=center, 2=right) for a
   // tile enhancement icon (resource/ruin), seeded by tile coordinates so
   // it's identical for a live tile and its remembered/fog-of-war snapshot,
-  // and never jitters frame to frame.
+  // and never jitters frame to frame. If a river runs through that spot, the
+  // driest of the three instead: an ore heap doesn't stand in the water.
   function tileIconSlot(x, y) {
     const h = ((x * 374761393) ^ (y * 668265263)) >>> 0;
-    return h % 3;
+    const dry = (slot) => rivers.clearance(x + ICON_SLOT_X[slot], y + 0.72);
+    if (dry(h % 3) > 0.16) return h % 3;
+    return [0, 1, 2].reduce((best, slot) => (dry(slot) > dry(best) ? slot : best), h % 3);
   }
+  /** Where across the tile each slot is. */
+  const ICON_SLOT_X = [0.3, 0.5, 0.7];
 
   // Deterministic hash of (x, y, mapSeed) for the civ-influence ambient
   // overlay's variant pick (see below) -- folds in the map seed so a tile's
@@ -232,6 +246,9 @@ window.UI = window.UI || {};
   // use of the same hash function keeps the two rolls independent.
   const TALL_MOUNTAIN_CHANCE = 0.2;
   const TALL_MOUNTAIN_HASH_SALT = 0x2545f491;
+  // Same idea for which owned tiles carry a flavor prop, and in which corner:
+  // independent of the hash that picks WHICH prop.
+  const PROP_HASH_SALT = 0x6b43a9b5;
 
   // Sprite pool key for a tile's own terrain -- every terrain type just
   // uses its own pool unchanged, except Mountains, which is split across
@@ -240,7 +257,9 @@ window.UI = window.UI || {};
   // eligibility + the rarity roll above rather than a single pool sprites.js
   // would pick from uniformly at random.
   function terrainSpriteKey(tile, x, y, mapSeed) {
-    if (tile.terrain !== "mountains" || !tile.tallMountainEligible) return `terrain/${tile.terrain}`;
+    // Never on a river: it would cover the tile's whole stretch of it.
+    const river = tile.hasRiver && (tile.hasRiver.n || tile.hasRiver.s || tile.hasRiver.e || tile.hasRiver.w);
+    if (tile.terrain !== "mountains" || !tile.tallMountainEligible || river) return `terrain/${tile.terrain}`;
     const roll = tileInfluenceVariantHash(x, y, (mapSeed ^ TALL_MOUNTAIN_HASH_SALT) >>> 0) % 100;
     return roll < TALL_MOUNTAIN_CHANCE * 100 ? "terrain/mountains_tall" : "terrain/mountains";
   }
@@ -256,10 +275,61 @@ window.UI = window.UI || {};
     ctx.drawImage(img, 0, 0, img.naturalWidth, img.naturalHeight, screenX, drawY, ts, drawHeight);
   }
 
+  /** A whole image as a sprite frame, for art that isn't a frame strip. */
+  const wholeFrame = (img) => ({ sx: 0, sy: 0, sw: img.naturalWidth, sh: img.naturalHeight });
+
+  function castTallTerrainShadow(img, screenX, screenY, ts) {
+    const h = ts * (img.naturalHeight / img.naturalWidth);
+    // From a little inside its base, which is painted as seen from above.
+    shadows.upright(img, wholeFrame(img), screenX, screenY + ts - h, ts, h, { patch: 0.08 });
+  }
+
   // Jump-to-tile flash -- see goToTile in main.js for where this gets armed.
   // Pure fade-out, no pulsing/looping: a single clear "you are here" beat,
   // not an ongoing distraction.
   const TILE_FLASH_ANIM_MS = 800;
+  /** The picture of the tall peak standing on a tile, or null if none does. */
+  function tallPeakImage(tile, x, y, mapSeed) {
+    if (window.GameData.TERRAIN[tile.terrain].isWater) return null;
+    const key = terrainSpriteKey(tile, x, y, mapSeed);
+    const sprite = key === "terrain/mountains_tall" && window.UI.sprites.pick(key, tile);
+    return sprite && isTallTerrainSprite(sprite.manifest) ? sprite.image : null;
+  }
+
+  /**
+   * One tile of ground the old way, a picture per tile: for when landscape.js
+   * is switched off or its art hasn't loaded. `tile` is the live tile or the
+   * remembered snapshot, and `lookAt(tx, ty)` answers from the same source, so
+   * fogged ground never shows more than was last seen. Tall peaks are drawn
+   * later, with the icons (see tallPeakImage).
+   */
+  function drawPlainGround(ctx, screenX, screenY, ts, tile, x, y, lookAt, waterFx, mapSeed) {
+    const T = window.GameData.TERRAIN;
+    if (T[tile.terrain].isWater) {
+      drawWaterTile(ctx, screenX, screenY, ts, tile.terrain, x, y, waterFx);
+      // Computed from neighbor terrain, not a stored flag: terrain never
+      // changes mid-game, so there's nothing to invalidate. A neighbor the
+      // player hasn't seen counts as not-land, or it would give away what is
+      // there.
+      drawShoreOverlay(ctx, screenX, screenY, ts,
+        shoreConnections((tx, ty) => { const n = lookAt(tx, ty); return !!n && !T[n.terrain].isWater; }, x, y));
+    } else {
+      // Sprite over a flat color-matched backing fill, not sprite-only: some
+      // terrain art still carries a leftover chroma-key resize seam
+      // (translucent edge pixels -- see doc/art_style_guide.md's
+      // SeamlessEdges section) that would otherwise blend with whatever's
+      // behind the canvas and show as a faint line at every tile edge.
+      ctx.fillStyle = T[tile.terrain].color;
+      ctx.fillRect(screenX, screenY, ts, ts);
+      const sprite = window.UI.sprites.pick(terrainSpriteKey(tile, x, y, mapSeed), tile);
+      if (sprite && !isTallTerrainSprite(sprite.manifest)) {
+        const f = window.UI.sprites.currentFrame(sprite.manifest, "idle", tile);
+        ctx.drawImage(sprite.image, f.sx, f.sy, f.sw, f.sh, screenX, screenY, ts, ts);
+      }
+    }
+    drawTerrainBlend(ctx, terrainBlendCandidates(lookAt, tile, x, y), screenX, screenY, ts, tile);
+  }
+
   /** Draws the fading highlight for `tileFlash` ({x,y,start}) if it's still
    *  within its animation window. Returns `tileFlash` while still active, or
    *  null once it's expired -- the caller nulls out viewState.tileFlash on a
@@ -437,6 +507,9 @@ window.UI = window.UI || {};
     // cities/units, which already get their own later pass for the same
     // reason) so overhang always lands on top of terrain, never under it.
     const deferredIcons = [];
+    // [screenX, screenY, score] per tile, drawn after the fog layer so its
+    // dimming can't make the Tile City Score numbers hard to read.
+    const tileScores = [];
 
     // City-center tile lookup for the civ-influence ambient overlay below --
     // a city's own tile has no dedicated `tile.city` pointer (unlike
@@ -482,23 +555,116 @@ window.UI = window.UI || {};
       }
     }
 
-    // Water lookup for the river overlay's mouth handling (drawRiverOverlay
-    // stops a band flush on the shoreline rather than overshooting onto the
-    // sea). Hoisted out of the tile loop rather than rebuilt per tile like
-    // shoreConnections' closure below: terrain never changes mid-game, and
-    // this one is consulted for every river tile on screen, every frame.
-    const liveWaterAt = (tx, ty) =>
-      tx >= 0 && tx < map.width && ty >= 0 && ty < map.height &&
-      window.GameData.TERRAIN[map.tiles[ty * map.width + tx].terrain].isWater;
-    // Fog counterpart. An unexplored neighbor reads as not-water, the same
-    // call the shoreline overlay's own lookup makes a few lines down -- we
-    // don't know its terrain, and the alternative (assuming sea) would put a
-    // river mouth on the map wherever the player simply hasn't looked yet.
-    const memoryWaterAt = (tx, ty) => {
-      if (tx < 0 || tx >= map.width || ty < 0 || ty >= map.height) return false;
-      const snap = memory[ty * map.width + tx];
-      return !!snap && window.GameData.TERRAIN[snap.terrain].isWater;
+    // Land and sea, all of it, before anything else -- see landscape.js. The
+    // tile loop below then only adds what stands on them.
+    rivers.forMap(map); // what rivers.clearance answers for from here on
+    const landDrawn = landscape.draw(ctx, gameState, {
+      offsetX, offsetY, ts, width: cssW(canvas), height: cssH(canvas),
+      pixelRatio: canvas.width / cssW(canvas),
+      lookAt: (i) => (visible.has(i) ? map.tiles[i] : explored.has(i) ? memory[i] || null : null),
+      isSite: (i, look) => !!look.structure
+        || (visible.has(i) ? cityTileKeys.has(`${i % map.width},${Math.floor(i / map.width)}`) : !!look.city),
+      iconX: (tx, ty) => tx + ICON_SLOT_X[tileIconSlot(tx, ty)],
+      isTallPeak: (tx, ty) =>
+        terrainSpriteKey(map.tiles[ty * map.width + tx], tx, ty, gameState.seed) === "terrain/mountains_tall",
+      drawWater: (tx, ty) => fillWater(ctx, tx * ts + offsetX, ty * ts + offsetY, ts, "coast"),
+      // Frozen on remembered tiles, same live-only motion rule as below.
+      drawWaves: (tiles) => {
+        for (let k = 0; k < tiles.length; k += 2) {
+          const tx = tiles[k], ty = tiles[k + 1], i = ty * map.width + tx;
+          addWaves(tx * ts + offsetX, ty * ts + offsetY, ts, map.tiles[i].terrain, tx, ty, visible.has(i) ? waterFx : null);
+        }
+        flushWaves(ctx, ts);
+      },
+    });
+
+    // Shadows are cast as each thing is come across (the land here, tile icons
+    // in the loop below, the rest in castBuildingShadows) and laid down
+    // together once the ground is finished.
+    shadows.begin(cssW(canvas), cssH(canvas), ts);
+    if (landDrawn) landscape.castShadows(shadows, { offsetX, offsetY, ts });
+
+    // The ground goes down in layers over the whole view, not tile by tile, so
+    // that everything alike can be drawn together: with thousands of tiles in
+    // view, the number of separate strokes is what a frame costs.
+    const onScreen = (visit) => {
+      const x0 = Math.max(0, Math.ceil(-offsetX / ts) - 1), x1 = Math.min(map.width - 1, Math.floor((cssW(canvas) - offsetX) / ts));
+      const y0 = Math.max(0, Math.ceil(-offsetY / ts) - 1), y1 = Math.min(map.height - 1, Math.floor((cssH(canvas) - offsetY) / ts));
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) visit(x, y, y * map.width + x, x * ts + offsetX, y * ts + offsetY);
+      }
     };
+    if (!landDrawn) {
+      const liveTile = (tx, ty) => tx >= 0 && tx < map.width && ty >= 0 && ty < map.height && map.tiles[ty * map.width + tx];
+      const rememberedTile = (tx, ty) => tx >= 0 && tx < map.width && ty >= 0 && ty < map.height && memory[ty * map.width + tx];
+      onScreen((x, y, idx, screenX, screenY) => {
+        const live = visible.has(idx);
+        const tile = live ? map.tiles[idx] : explored.has(idx) && memory[idx];
+        if (tile) drawPlainGround(ctx, screenX, screenY, ts, tile, x, y, live ? liveTile : rememberedTile, live ? waterFx : null, gameState.seed);
+      });
+    }
+
+    // Ground clutter — small ambient details riding directly on the ground
+    // layer, live tiles only (see overlays.js's own doc comment for why
+    // remembered/fogged tiles skip this, same as chest sparkle).
+    onScreen((x, y, idx, screenX, screenY) => {
+      if (!visible.has(idx)) return;
+      const tile = map.tiles[idx];
+      if (tile.terrain === "plains") {
+        overlays.drawGrassClutter(ctx, tile, x, y, screenX, screenY, ts, now);
+      } else if (tile.terrain === "desert" || tile.terrain === "tundra") {
+        overlays.drawWindWisp(ctx, tile, screenX, screenY, ts, now);
+      } else if (tile.terrain === "swamp") {
+        overlays.drawSwampSnake(ctx, tile, screenX, screenY, ts, now);
+      } else if (tile.terrain === "forest") {
+        overlays.drawForestBird(ctx, tile, screenX, screenY, ts, now);
+      }
+      // Fireflies layer on TOP of the above rather than replacing it (a
+      // plains tile can show both grass clutter and fireflies at once) --
+      // see drawFireflies' own doc comment for the plains/swamp/forest +
+      // late-twilight/early-night gating.
+      if (tile.terrain === "plains" || tile.terrain === "swamp" || tile.terrain === "forest") {
+        overlays.drawFireflies(ctx, tile, screenX, screenY, ts, now);
+      }
+
+      // Lightning ground scorch -- see turns.js's applyLightningScorch/
+      // overlays.js's drawLightningScorch. Fades linearly over its own
+      // remaining lifetime rather than popping off at 0, using the same
+      // scorchTurns the engine stamped it with as the fade's full span.
+      // 2026-09-25, user-directed ("scorch marks should fade over time"):
+      // the turn-based fade alone held a mark at full strength for as
+      // long as the player lingered on one turn, so it's now also faded
+      // smoothly in real time from the moment of the strike
+      // (tile.scorchAtMs): full strength for scorchHoldSeconds, then
+      // easing out over scorchFadeSeconds. Whichever fade is further
+      // along wins. The animation loop redraws every frame, so it's a
+      // slow, continuous fade, never a flicker.
+      if (tile.scorchExpiresAtTurn > (gameState.turnNumber || 0)) {
+        const lightningCfg = window.GameConfig.view.weather.lightning || {};
+        const scorchTurns = lightningCfg.scorchTurns || 3;
+        const turnsLeft = tile.scorchExpiresAtTurn - (gameState.turnNumber || 0);
+        let alpha = Math.min(1, turnsLeft / scorchTurns);
+        if (tile.scorchAtMs) {
+          const holdMs = (lightningCfg.scorchHoldSeconds ?? 15) * 1000;
+          const fadeMs = (lightningCfg.scorchFadeSeconds ?? 90) * 1000;
+          const t = Math.max(0, Date.now() - tile.scorchAtMs - holdMs) / fadeMs;
+          const timeAlpha = t >= 1 ? 0 : 1 - t * t * (3 - 2 * t); // smoothstep ease-out
+          alpha = Math.min(alpha, timeAlpha);
+        }
+        overlays.drawLightningScorch(ctx, tile, screenX, screenY, ts, alpha);
+      }
+    });
+
+    // The rivers themselves are part of the ground (see landscape.js). Only
+    // the glints of moving water are added here, on live tiles, the same rule
+    // the ground clutter follows; roads come after, so one that crosses a
+    // river reads as on top of it.
+    const riverView = {
+      offsetX, offsetY, ts, now, visible, width: cssW(canvas), height: cssH(canvas), inFront: landDrawn,
+      isKnown: (i) => visible.has(i) || (explored.has(i) && !!memory[i]),
+    };
+    if (!landDrawn) rivers.drawPlain(ctx, map, riverView);
+    rivers.drawFlow(ctx, map, riverView);
 
     for (let y = 0; y < map.height; y++) {
       for (let x = 0; x < map.width; x++) {
@@ -522,156 +688,25 @@ window.UI = window.UI || {};
                   x, y
                 )
               : null;
-            // Same "read from the snapshot, not live tiles" reasoning as
-            // roadConn above. An unexplored neighbor (no memory entry)
-            // counts as not-land, same as an out-of-bounds one -- terrain
-            // itself never changes, but whether the PLAYER has seen it yet
-            // can differ tile-to-tile, and guessing land/water for a tile
-            // they've never observed would show them information they
-            // don't actually have.
-            const shoreConn = (memory[idx] && window.GameData.TERRAIN[memory[idx].terrain].isWater)
-              ? shoreConnections(
-                  (tx, ty) => tx >= 0 && tx < map.width && ty >= 0 && ty < map.height &&
-                              !!memory[ty * map.width + tx] && !window.GameData.TERRAIN[memory[ty * map.width + tx].terrain].isWater,
-                  x, y
-                )
-              : null;
-            // Same reasoning again: an unexplored neighbor can't
-            // contribute a blend fringe, since we don't actually know its
-            // terrain -- terrainBlendCandidates' getNeighborTile already
-            // returns null/undefined for that (falsy `memory[...]`), which
-            // it treats exactly like out-of-bounds.
-            const blendCandidates = memory[idx]
-              ? terrainBlendCandidates(
-                  (tx, ty) => tx >= 0 && tx < map.width && ty >= 0 && ty < map.height &&
-                              memory[ty * map.width + tx],
-                  memory[idx], x, y
-                )
-              : null;
-            drawRememberedTile(ctx, screenX, screenY, ts, memory[idx], roadConn, shoreConn, blendCandidates, memoryWaterAt, x, y, showGrid, deferredIcons, gameState.seed);
-            if (tileScoreMemory) overlays.drawTileScoreOverlay(ctx, screenX, screenY, ts, tileScoreMemory[idx]?.cityScore);
+            drawRememberedTile(ctx, screenX, screenY, ts, memory[idx], roadConn, x, y, showGrid, deferredIcons, gameState.seed);
+            if (tileScoreMemory) tileScores.push([screenX, screenY, tileScoreMemory[idx]?.cityScore]);
           } else {
-            ctx.fillStyle = "#1a1a1a";
+            // Backing only -- mapstyle.drawFog paints the real cover on top.
+            ctx.fillStyle = window.GameConfig.view.mapStyle.fog.color;
             ctx.fillRect(screenX, screenY, ts, ts);
           }
           continue; // fog of war: nothing live (units, current buildings/roads) renders for unseen tiles
         }
 
-        // Terrain — sprite drawn over a flat color-matched backing fill, not
-        // sprite-only: some terrain art still carries a leftover chroma-key
-        // resize seam (translucent edge pixels -- see doc/art_style_guide.md's
-        // SeamlessEdges section) that would otherwise blend with whatever's
-        // behind the canvas and show as a faint line at every tile edge. The
-        // backing fill (also the sprite-missing fallback) hides it regardless
-        // of which terrain PNGs still have the defect.
-        //
-        // Water is the exception: ocean and coast are drawn procedurally
-        // (see drawWaterTile) rather than from their sprite strips, so the
-        // waves can run unbroken across tile borders and animate smoothly.
-        if (window.GameData.TERRAIN[tile.terrain].isWater) {
-          drawWaterTile(ctx, screenX, screenY, ts, tile.terrain, x, y, waterFx);
-        } else {
-          ctx.fillStyle = window.GameData.TERRAIN[tile.terrain].color;
-          ctx.fillRect(screenX, screenY, ts, ts);
-          const terrainSprite = window.UI.sprites.pick(terrainSpriteKey(tile, x, y, gameState.seed), tile);
-          if (terrainSprite) {
-            if (isTallTerrainSprite(terrainSprite.manifest)) {
-              // Deferred (not drawn immediately here) for the same clipping
-              // reason as resource/ruin icons below -- an overhang into the
-              // tile above must not be able to get painted over by that
-              // tile's own deferred icons, which flush after the whole grid.
-              const img = terrainSprite.image;
-              deferredIcons.push(() => drawTallTerrainSprite(ctx, img, screenX, screenY, ts));
-            } else {
-              const f = window.UI.sprites.currentFrame(terrainSprite.manifest, "idle", tile);
-              ctx.drawImage(terrainSprite.image, f.sx, f.sy, f.sw, f.sh, screenX, screenY, ts, ts);
-            }
-          }
+        // Peaks that reach into the tile above. Deferred for the same clipping
+        // reason as resource/ruin icons below -- an overhang must not be able
+        // to get painted over by that tile's own deferred icons, which flush
+        // after the whole grid.
+        const peak = tallPeakImage(tile, x, y, gameState.seed);
+        if (peak) {
+          castTallTerrainShadow(peak, screenX, screenY, ts);
+          deferredIcons.push(() => drawTallTerrainSprite(ctx, peak, screenX, screenY, ts));
         }
-
-        // Shoreline — composited stub overlay on water tiles bordering
-        // land, drawn right after terrain (before river/road) so it reads
-        // as the ground itself transitioning, the same "most under" layer
-        // reasoning terrain's own backing fill uses. Computed from live
-        // neighbor terrain, not a stored per-tile flag (unlike
-        // hasRiver/hasRoad) -- terrain never changes mid-game, so there's
-        // nothing to invalidate.
-        if (window.GameData.TERRAIN[tile.terrain].isWater) {
-          const shoreConn = shoreConnections(
-            (tx, ty) => tx >= 0 && tx < map.width && ty >= 0 && ty < map.height &&
-                        !window.GameData.TERRAIN[map.tiles[ty * map.width + tx].terrain].isWater,
-            x, y
-          );
-          drawShoreOverlay(ctx, screenX, screenY, ts, shoreConn);
-        }
-
-        // General terrain-to-terrain blend fringe -- every other terrain
-        // pair the shoreline overlay above doesn't cover (plains/hills,
-        // forest/plains, etc.). Same "most under" placement as shoreline,
-        // right after it so the two never fight over draw order on a tile
-        // that happens to be both (impossible today -- a tile has exactly
-        // one terrain -- but keeps this robust to that changing).
-        const blendCandidates = terrainBlendCandidates(
-          (tx, ty) => tx >= 0 && tx < map.width && ty >= 0 && ty < map.height &&
-                      map.tiles[ty * map.width + tx],
-          tile, x, y
-        );
-        drawTerrainBlend(ctx, blendCandidates, screenX, screenY, ts, tile);
-
-        // Ground clutter — small ambient details riding directly on the
-        // ground layer, live tiles only (see overlays.js's own doc comment
-        // for why remembered/fogged tiles skip this, same as chest sparkle).
-        if (tile.terrain === "plains") {
-          overlays.drawGrassClutter(ctx, tile, x, y, screenX, screenY, ts, now);
-        } else if (tile.terrain === "desert" || tile.terrain === "tundra") {
-          overlays.drawWindWisp(ctx, tile, screenX, screenY, ts, now);
-        } else if (tile.terrain === "swamp") {
-          overlays.drawSwampSnake(ctx, tile, screenX, screenY, ts, now);
-        } else if (tile.terrain === "forest") {
-          overlays.drawForestBird(ctx, tile, screenX, screenY, ts, now);
-        }
-        // Fireflies layer on TOP of the above rather than replacing it (a
-        // plains tile can show both grass clutter and fireflies at once) --
-        // see drawFireflies' own doc comment for the plains/swamp/forest +
-        // late-twilight/early-night gating.
-        if (tile.terrain === "plains" || tile.terrain === "swamp" || tile.terrain === "forest") {
-          overlays.drawFireflies(ctx, tile, screenX, screenY, ts, now);
-        }
-
-        // Lightning ground scorch -- see turns.js's applyLightningScorch/
-        // overlays.js's drawLightningScorch. Fades linearly over its own
-        // remaining lifetime rather than popping off at 0, using the same
-        // scorchTurns the engine stamped it with as the fade's full span.
-        // 2026-09-25, user-directed ("scorch marks should fade over time"):
-        // the turn-based fade alone held a mark at full strength for as
-        // long as the player lingered on one turn, so it's now also faded
-        // smoothly in real time from the moment of the strike
-        // (tile.scorchAtMs): full strength for scorchHoldSeconds, then
-        // easing out over scorchFadeSeconds. Whichever fade is further
-        // along wins. The animation loop redraws every frame, so it's a
-        // slow, continuous fade, never a flicker.
-        if (tile.scorchExpiresAtTurn > (gameState.turnNumber || 0)) {
-          const lightningCfg = window.GameConfig.view.weather.lightning || {};
-          const scorchTurns = lightningCfg.scorchTurns || 3;
-          const turnsLeft = tile.scorchExpiresAtTurn - (gameState.turnNumber || 0);
-          let alpha = Math.min(1, turnsLeft / scorchTurns);
-          if (tile.scorchAtMs) {
-            const holdMs = (lightningCfg.scorchHoldSeconds ?? 15) * 1000;
-            const fadeMs = (lightningCfg.scorchFadeSeconds ?? 90) * 1000;
-            const t = Math.max(0, Date.now() - tile.scorchAtMs - holdMs) / fadeMs;
-            const timeAlpha = t >= 1 ? 0 : 1 - t * t * (3 - 2 * t); // smoothstep ease-out
-            alpha = Math.min(alpha, timeAlpha);
-          }
-          overlays.drawLightningScorch(ctx, tile, screenX, screenY, ts, alpha);
-        }
-
-        // River — procedural curve, drawn UNDER roads (see drawRiverOverlay)
-        // so a road crossing a river reads as on top of it. `now` is what
-        // enables the flow glints; the remembered-tile path deliberately
-        // passes none, same live-tiles-only rule the ground clutter above
-        // follows.
-        drawRiverOverlay(ctx, screenX, screenY, ts, tile.hasRiver, x, y,
-          liveWaterAt, now, tile.riverFlowTo);
 
         // Moonlight on water. Reflected, not emitted -- see config's
         // moonlight block. Collected here in the live per-tile loop, which
@@ -679,16 +714,16 @@ window.UI = window.UI || {};
         // source; a wash never reaches past its own tile, so unlike a lamp it
         // needs no second fog pass. Ocean and coast are separate strengths
         // (open water is a broader flat mirror than broken shallows), and a
-        // river is a thin ribbon crossing an otherwise dry tile, so it takes
-        // the least. A water tile can't also carry a river, so these are
-        // exclusive rather than stacked.
+        // river is lit along its own ribbon only. A water tile can't also
+        // carry a river, so these are exclusive rather than stacked.
         const moonTerrain = window.GameData.TERRAIN[tile.terrain];
         if (moonTerrain.isWater) {
           window.UI.daynight.addMoonlitSurface(
             screenX, screenY, ts, moonTerrain.isDeepWater ? "ocean" : "coast");
         } else if (tile.hasRiver
             && (tile.hasRiver.n || tile.hasRiver.s || tile.hasRiver.e || tile.hasRiver.w)) {
-          window.UI.daynight.addMoonlitSurface(screenX, screenY, ts, "river");
+          window.UI.daynight.addMoonlitSurface(screenX, screenY, ts, "river",
+            (path, px, py, size) => rivers.traceTile(path, map, x, y, px, py, size, landDrawn));
         }
 
         // ...and on the things that catch it. Ore and a chest's fittings
@@ -732,6 +767,7 @@ window.UI = window.UI || {};
             const sz = ts * iconScale;
             const { boxX, boxY } = tileIconBox(screenX, screenY, ts, sz, x, y);
             const isChest = tile.resource === "chest";
+            if (!window.GameData.TERRAIN[tile.terrain].isWater) shadows.upright(resSprite.image, f, boxX, boxY, sz, sz);
             deferredIcons.push(() => {
               // Treasure Chest: a brief "just fell to the ground" drop
               // animation right after it spawns -- see overlays.js's
@@ -781,6 +817,7 @@ window.UI = window.UI || {};
             const f = window.UI.sprites.currentFrame(ruinSprite.manifest, "idle", tile);
             const sz = ts * RUIN_ICON_SCALE;
             const { boxX, boxY } = tileIconBox(screenX, screenY, ts, sz, x, y);
+            shadows.upright(ruinSprite.image, f, boxX, boxY, sz, sz);
             deferredIcons.push(() => ctx.drawImage(ruinSprite.image, f.sx, f.sy, f.sw, f.sh, boxX, boxY, sz, sz));
           } else {
             deferredIcons.push(() => {
@@ -802,6 +839,7 @@ window.UI = window.UI || {};
             const f = window.UI.sprites.currentFrame(caveSprite.manifest, "idle", tile);
             const sz = ts * CAVE_ICON_SCALE;
             const { boxX, boxY } = tileIconBox(screenX, screenY, ts, sz, x, y);
+            shadows.upright(caveSprite.image, f, boxX, boxY, sz, sz);
             deferredIcons.push(() => ctx.drawImage(caveSprite.image, f.sx, f.sy, f.sw, f.sh, boxX, boxY, sz, sz));
           } else {
             deferredIcons.push(() => {
@@ -815,10 +853,10 @@ window.UI = window.UI || {};
         // Civ-influence ambient overlay: small non-animated per-race flavor
         // sprites (assets/enhancements/influence_{raceId}_{1..5}.png) drawn
         // on owned tiles so occupied land reads as "occupied and worked,"
-        // independent of the `showInfluence` tint toggle below (always-on
+        // independent of the `showInfluence` border toggle below (always-on
         // ambient detail, not a debug overlay). Skips tiles with a
         // building/wall (`tile.structure`), a city center (`cityTileKeys`),
-        // or a river (`tile.hasRiver`); every other owned tile shows it,
+        // or a river (`tile.hasRiver`); every other owned tile can show it,
         // including resource/ruin tiles and tiles with a road (drawn on top
         // of them, same as resource/ruin icons). Gated on
         // `tile.status === "owned"` only, not "contested" -- meant to read
@@ -834,7 +872,17 @@ window.UI = window.UI || {};
         // fill/claim target (see cities.js's isOffsetFilled). Falls through
         // to drawing nothing if a race's water variant hasn't been generated
         // yet.
+        //
+        // Only a share of eligible tiles carry one, and on open ground each is
+        // moved to one of the tile's four corners (2026-12-21): with a prop on
+        // every tile in the same spot, a kingdom's land and water read as a
+        // printed pattern. A tile with a resource, ruin, cave or road
+        // keeps the authored corner, which was picked to clear those.
+        const propCfg = window.GameConfig.view.mapStyle.props;
+        const propHash = tileInfluenceVariantHash(x, y, (gameState.seed ^ PROP_HASH_SALT) >>> 0);
+        const propChance = window.GameData.TERRAIN[tile.terrain].isWater ? propCfg.waterChance : propCfg.landChance;
         if (tile.status === "owned" && tile.ownerCivId && !tile.structure
+            && (propHash % 1000) < propChance * 1000
             && !cityTileKeys.has(`${x},${y}`) && !(tile.hasRiver && (tile.hasRiver.n || tile.hasRiver.s || tile.hasRiver.e || tile.hasRiver.w))) {
           const ownerCiv = civs[tile.ownerCivId];
           if (ownerCiv) {
@@ -846,7 +894,11 @@ window.UI = window.UI || {};
             );
             if (influenceSprite) {
               const f = window.UI.sprites.currentFrame(influenceSprite.manifest, "idle", tile);
-              deferredIcons.push(() => ctx.drawImage(influenceSprite.image, f.sx, f.sy, f.sw, f.sh, screenX, screenY, ts, ts));
+              const busy = tile.resource || tile.isRuin || tile.isCave || tile.hasRoad;
+              const off = busy ? null : mapstyle.propOffset(influenceSprite.image, f, propHash >>> 10);
+              const propX = screenX + (off ? Math.round(off.dx * ts) : 0);
+              const propY = screenY + (off ? Math.round(off.dy * ts) : 0);
+              deferredIcons.push(() => ctx.drawImage(influenceSprite.image, f.sx, f.sy, f.sw, f.sh, propX, propY, ts, ts));
               // A lit window in the farmstead / a candle on the grave slab.
               // Keyed by race AND variant because that's how the art varies:
               // a lamp authored on Human's cottage would sit in mid-air on
@@ -859,7 +911,7 @@ window.UI = window.UI || {};
                 ? `influence-water/${ownerCiv.raceId}`
                 : `influence/${ownerCiv.raceId}/${vn == null ? 1 : vn}`;
               window.UI.daynight.addStructureLight(
-                ownerCiv, { x, y }, screenX, screenY, ts, ts, ts,
+                ownerCiv, { x, y }, propX, propY, ts, ts, ts,
                 { kind: "influence", spriteKey: lightKey }
               );
             }
@@ -870,16 +922,11 @@ window.UI = window.UI || {};
         const construction = constructionSites.get(`${x},${y}`);
         if (construction) overlays.drawConstructionSite(ctx, screenX, screenY, ts, construction);
 
-        // Influence overlay
-        if (showInfluence && tile.status !== "neutral" && tile.ownerCivId) {
+        // Influence overlay: contested tiles are hatched here; owned ones get
+        // their glow and border as one layer after this loop (mapstyle.js).
+        if (showInfluence && tile.status === "contested" && tile.ownerCivId) {
           const civ = civs[tile.ownerCivId];
-          const color = civ ? window.GameData.getRace(civ.raceId).color : "#888";
-          if (tile.status === "owned") {
-            ctx.fillStyle = overlays.hexToRgba(color, 0.45);
-            ctx.fillRect(screenX, screenY, ts, ts);
-          } else if (tile.status === "contested") {
-            overlays.drawHatch(ctx, screenX, screenY, ts, color);
-          }
+          overlays.drawHatch(ctx, screenX, screenY, ts, civ ? mapstyle.borderColorFor(civ.raceId) : "#888888");
         }
 
         // Grid line — toggleable via the Interface menu
@@ -889,9 +936,25 @@ window.UI = window.UI || {};
           ctx.strokeRect(screenX, screenY, ts, ts);
         }
 
-        if (tileScoreMemory) overlays.drawTileScoreOverlay(ctx, screenX, screenY, ts, tileScoreMemory[idx]?.cityScore);
+        if (tileScoreMemory) tileScores.push([screenX, screenY, tileScoreMemory[idx]?.cityScore]);
       }
     }
+
+    // Whole-map style layers, over the finished ground and under everything
+    // that stands on it -- see mapstyle.js. Fog goes on before the deferred
+    // icons so a resource or peak beside unexplored land stays crisp.
+    mapstyle.sync(gameState, visible, explored, showInfluence);
+    mapstyle.drawLandLight(ctx, offsetX, offsetY, ts);
+    const unitsToDraw = layoutUnits(civs, map, visible, humanCivId, offsetX, offsetY, ts, now);
+    // Fights are only drawn where the player can see them. A player's own
+    // units always count: a lone scout's death also takes its sight away.
+    const fxShown = (x, y, unit) => visible.has(y * map.width + x)
+      || (humanCivId != null && !!unit && unit.civId === humanCivId);
+    castBuildingShadows(civs, map, visible, offsetX, offsetY, ts);
+    shadows.finish(ctx, true);
+    if (showInfluence) mapstyle.drawTerritory(ctx, offsetX, offsetY, ts);
+    mapstyle.drawFog(ctx, offsetX, offsetY, ts);
+    for (const [sx, sy, score] of tileScores) overlays.drawTileScoreOverlay(ctx, sx, sy, ts, score);
 
     // Flush deferred resource/ruin icon draws now that every tile's terrain
     // is painted (see deferredIcons comment above) -- still ahead of
@@ -995,27 +1058,22 @@ window.UI = window.UI || {};
       }
     }
 
-    // City influence-radius border (debug aid): outlines the exact square
-    // city.influenceRadius covers, so fill-in tiles or influence appearing
-    // outside that boundary are easy to spot visually. Shown alongside the
-    // influence overlay toggle since that's when this matters.
-    if (showInfluence) {
-      for (const civ of Object.values(civs)) {
-        const race = window.GameData.getRace(civ.raceId);
-        for (const city of civ.cities) {
-          const idx = city.y * map.width + city.x;
-          if (!visible.has(idx)) continue;
-          const radius = city.influenceRadius;
-          const borderX = (city.x - radius) * ts + offsetX;
-          const borderY = (city.y - radius) * ts + offsetY;
-          const size = (radius * 2 + 1) * ts;
-          ctx.save();
-          ctx.strokeStyle = race.color;
-          ctx.lineWidth = 2;
-          ctx.setLineDash([6, 4]);
-          ctx.strokeRect(borderX, borderY, size, size);
-          ctx.restore();
-        }
+    // Influence radius of the SELECTED city: the square its influence can
+    // reach, which is not the same thing as the land it owns (that's the
+    // border mapstyle.js draws). Used to be drawn for every city at once,
+    // which filled the map with boxes that looked like borders and weren't.
+    if (showInfluence && selectedCity && visible.has(selectedCity.y * map.width + selectedCity.x)) {
+      const owner = Object.values(civs).find((civ) => civ.cities.includes(selectedCity));
+      if (owner) {
+        const radius = selectedCity.influenceRadius;
+        const size = (radius * 2 + 1) * ts;
+        ctx.save();
+        ctx.strokeStyle = mapstyle.borderColorFor(owner.raceId);
+        ctx.globalAlpha = 0.6;
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([6, 6]);
+        ctx.strokeRect((selectedCity.x - radius) * ts + offsetX, (selectedCity.y - radius) * ts + offsetY, size, size);
+        ctx.restore();
       }
     }
 
@@ -1341,98 +1399,42 @@ window.UI = window.UI || {};
       }
     }
 
-    // Units
-    // Drawn in a flat, position-sorted pass (top-to-bottom, then
-    // left-to-right) across all civs together, rather than grouped by civ --
-    // this is what makes a "bigger" unit's overflow draw UNDER whatever is
-    // below/right of it and OVER whatever is above/left of it, matching how
-    // overlapping sprites should stack. Ordinary tile-sized units never
-    // overlap a neighbor, so this sort is a no-op for them.
-    const unitsToDraw = [];
-    // A struck Treasure Trow is drawn as a "ghost" (drawTrowGhosts, right
-    // after this pass) for the length of its reaction sequence, so the live
-    // unit -- already relocated -- must not also show up (only matters in
-    // spectator mode, which draws Hidden units).
-    const trowSequences = overlays.getActiveTrowSequences();
-    for (const civ of Object.values(civs)) {
-      for (const unit of civ.units) {
-        if (unit.carriedBy) continue; // aboard a carrier -- not drawn at its stale tile
-        if (trowSequences.length && trowSequences.some((s) => s.trow === unit)) continue;
-        const idx = unit.y * map.width + unit.x;
-        if (!visible.has(idx)) continue;
-        // An enemy unit's Hidden condition actually hides it from the human
-        // player -- own units stay visible regardless (see isOwnHidden
-        // below), and spectator mode (humanCivId null) shows everyone.
-        if (unit.conditions?.hidden && humanCivId != null && unit.civId !== humanCivId) continue;
-        unitsToDraw.push({ civ, unit, visualPos: getVisualPos(unit) });
-      }
+    // What lies on the ground under the units goes down first: their coloured
+    // discs, then their shadows on top of those, so a shadow starts at the feet.
+    const dying = overlays.getActiveDeathEffects().filter((e) => fxShown(e.x, e.y, e.unit)).map((e) => {
+      const pos = getVisualPos(e.unit);
+      return { e, x: (pos.x + 0.5) * ts + offsetX, y: (pos.y + 0.5) * ts + offsetY };
+    });
+    for (const { unit, race, scale, alpha, screenX, screenY } of unitsToDraw) {
+      ctx.globalAlpha = alpha;
+      drawUnitShadow(ctx, screenX, screenY, ts, race.color, scale, window.GameEngine.items.hasUniqueItem(unit));
     }
-    unitsToDraw.sort((a, b) => a.visualPos.y - b.visualPos.y || a.visualPos.x - b.visualPos.x);
+    ctx.globalAlpha = 1;
+    for (const { e, x, y } of dying) window.UI.battlefx.drawDeathDisc(ctx, e, x, y, ts, now);
+    castUnitShadows(unitsToDraw, dying, ts, now);
+    shadows.finish(ctx);
 
-    for (const { civ, unit, visualPos } of unitsToDraw) {
-      const race = window.GameData.getRace(civ.raceId);
-      const shake = overlays.getUnitShakeOffset(unit, ts, now);
-      const screenX = visualPos.x * ts + offsetX + shake.x;
-      const screenY = visualPos.y * ts + offsetY + shake.y;
-      const baseUnit = window.GameData.getUnit(unit.typeId);
+    // Units, in the order and at the places layoutUnits settled on.
+    for (const { civ, unit, race, baseUnit, unitSprite, frame: f, scale, alpha: spriteAlpha, screenX, screenY, boxX, boxY, boxSize } of unitsToDraw) {
       const initial = (baseUnit.label || "?").charAt(0).toUpperCase();
-      const pad = ts * 0.11;
-      const unitSprite = window.UI.sprites.pickUnit(unit.typeId, race.id, unit);
-      // A unit wearing another creature's body (an item shapeshift, e.g. a Human turned
-      // Dire Wolf) can be a type whose art was never preloaded for this game's races --
-      // load it on first sight; the next frames pick it up instead of the letter tile.
-      if (!unitSprite && window.UI.sprites.ensureUnitLoaded && !requestedUnitArt.has(unit.typeId)) {
-        requestedUnitArt.add(unit.typeId);
-        window.UI.sprites.ensureUnitLoaded(unit.typeId, race.id);
-      }
 
-      // "bigger" scales the drawn box up around its bottom-center anchor --
-      // the tile's normal bottom-inset stays fixed, extra size grows upward
-      // and sideways (see units.js's biggerPct doc comment).
-      // Much Room Mushroom (data/items.js flags.grow): +50% on top, per instance.
-      // A unit carrying a UNIQUE (legendary) item stands 15% larger, on top of any of the above.
-      const scale = 1 + (baseUnit.biggerPct || 0) + (window.GameEngine.items.itemFlag(unit, "grow") || 0)
-        + (window.GameEngine.items.hasUniqueItem(unit) ? window.GameConfig.view.legendaryUnitScale : 0);
-      const normalSize = ts - pad * 2;
-      const boxSize = normalSize * scale;
-      const boxX = screenX + ts / 2 - boxSize / 2;
-      // visualPos.bounce (see getVisualPos) lifts only the sprite's own box,
-      // not screenY itself -- drawUnitShadow below still draws at screenY,
-      // so the shadow stays put on the ground while the sprite hops above
-      // it, like footsteps landing and lifting rather than the whole unit
-      // (shadow included) bobbing as one rigid block.
-      const boxY = screenY + pad + normalSize - boxSize - visualPos.bounce * ts;
-
-      // Slight alpha reduction on OWN hidden units only (own units are
-      // always fully visible to their own civ regardless of Hidden -- this
-      // is a "notice at a glance which of my units are hidden" affordance,
-      // not a fog-of-war effect; an opponent's hidden unit is never drawn
-      // here at all, gated upstream by tile visibility). Applies uniformly
-      // in spectator mode (humanCivId null), where every civ's units are
-      // equally "own" to the viewer.
-      const isOwnHidden = !!unit.conditions?.hidden && (humanCivId == null || unit.civId === humanCivId);
-      const spriteAlpha = isOwnHidden ? 0.55 : 1;
       overlays.drawLevelUpGlowBehind(ctx, unit, boxX, boxY, boxSize, now);
       overlays.drawItemAuraGlowBehind(ctx, unit, boxX, boxY, boxSize, now);
       ctx.save();
       ctx.globalAlpha = spriteAlpha;
       // Which frame of the idle cycle the sprite actually drew, captured here
       // and handed to addUnitLight below so a torch/staff lamp lands on the
-      // flame in THIS frame. Resolved once: currentFrame advances a per-unit
-      // animation state machine, so asking it a second time is not free of
-      // consequences. Null when the unit fell back to the symbol renderer.
+      // flame in THIS frame. Null when the unit fell back to the symbol
+      // renderer.
       let unitFrameIndex = null;
       if (unitSprite) {
-        const f = window.UI.sprites.currentFrame(unitSprite.manifest, "idle", unit);
         unitFrameIndex = unitSprite.manifest.layout === "vertical"
           ? Math.round(f.sy / f.sh)
           : Math.round(f.sx / f.sw);
-        drawUnitShadow(ctx, screenX, screenY, ts, race.color, scale, window.GameEngine.items.hasUniqueItem(unit));
         ctx.drawImage(unitSprite.image, f.sx, f.sy, f.sw, f.sh, boxX, boxY, boxSize, boxSize);
       } else {
-        // Fallback: race-colored shadow + unicode symbol, outlined for
-        // contrast now that there's no solid tile behind it to guarantee that.
-        drawUnitShadow(ctx, screenX, screenY, ts, race.color, scale, window.GameEngine.items.hasUniqueItem(unit));
+        // Fallback: a letter on the race-colored disc, outlined for contrast
+        // now that there's no solid tile behind it to guarantee that.
         ctx.fillStyle = "#fff";
         ctx.font = `bold ${Math.max(7, ts * 0.32 * scale)}px sans-serif`;
         ctx.textAlign = "center";
@@ -1486,6 +1488,8 @@ window.UI = window.UI || {};
     }
 
     drawTrowGhosts(ctx, gameState, visible, offsetX, offsetY, ts, now);
+    // Dying units, still part of the world: under the night, over the living.
+    for (const { e, x, y } of dying) overlays.drawDeathEffectAt(ctx, e, x, y, ts, now);
     drawTrowSight(ctx, gameState, visible, humanCivId, offsetX, offsetY, ts);
 
     // Ambient villager figures -- drawn after Cities/Structures/Units so
@@ -1528,11 +1532,8 @@ window.UI = window.UI || {};
     // alike, since the whole point is showing a route THROUGH them.
     drawOrderPreview(ctx, gameState, viewState, offsetX, offsetY, ts);
 
-    overlays.drawAreaEffects(ctx, offsetX, offsetY, ts, now);
-    overlays.drawCombatSlashes(ctx, offsetX, offsetY, ts, now);
-    overlays.drawMuzzleSmoke(ctx, offsetX, offsetY, ts, now);
-    overlays.drawImpactSmoke(ctx, offsetX, offsetY, ts, now);
-    overlays.drawDeathEffects(ctx, offsetX, offsetY, ts, now);
+    overlays.drawAreaEffects(ctx, offsetX, offsetY, ts, now, fxShown);
+    overlays.drawCombatSlashes(ctx, offsetX, offsetY, ts, now, fxShown, getVisualPos);
     for (const { unit, screenX, screenY } of quipBubbleQueue) {
       overlays.drawQuipBubble(ctx, unit, screenX, screenY, ts, now);
     }
@@ -2127,6 +2128,132 @@ window.UI = window.UI || {};
   }
 
   /**
+   * Which units are on show this frame, and exactly where. Worked out before
+   * anything is drawn because it is needed twice: for the shadows, which go
+   * under the cities, and for the units themselves, which go over them.
+   *
+   * Sorted by position (top-to-bottom, then left-to-right) across all civs
+   * together, rather than grouped by civ -- this is what makes a "bigger"
+   * unit's overflow draw UNDER whatever is below/right of it and OVER whatever
+   * is above/left of it, matching how overlapping sprites should stack.
+   * Ordinary tile-sized units never overlap a neighbor, so for them it is a
+   * no-op.
+   */
+  function layoutUnits(civs, map, visible, humanCivId, offsetX, offsetY, ts, now) {
+    const out = [];
+    // A struck Treasure Trow is drawn as a "ghost" (drawTrowGhosts, right
+    // after the unit pass) for the length of its reaction sequence, so the
+    // live unit -- already relocated -- must not also show up (only matters in
+    // spectator mode, which draws Hidden units).
+    const trowSequences = overlays.getActiveTrowSequences();
+    for (const civ of Object.values(civs)) {
+      const race = window.GameData.getRace(civ.raceId);
+      for (const unit of civ.units) {
+        if (unit.carriedBy) continue; // aboard a carrier -- not drawn at its stale tile
+        if (trowSequences.length && trowSequences.some((s) => s.trow === unit)) continue;
+        if (!visible.has(unit.y * map.width + unit.x)) continue;
+        // An enemy unit's Hidden condition actually hides it from the human
+        // player -- own units stay visible regardless (see the unit pass's
+        // isOwnHidden), and spectator mode (humanCivId null) shows everyone.
+        if (unit.conditions?.hidden && humanCivId != null && unit.civId !== humanCivId) continue;
+
+        const visualPos = getVisualPos(unit);
+        const shake = overlays.getUnitShakeOffset(unit, ts, now);
+        const screenX = visualPos.x * ts + offsetX + shake.x;
+        const screenY = visualPos.y * ts + offsetY + shake.y;
+        const pad = ts * 0.11;
+        const unitSprite = window.UI.sprites.pickUnit(unit.typeId, race.id, unit);
+        // A unit wearing another creature's body (an item shapeshift, e.g. a Human turned
+        // Dire Wolf) can be a type whose art was never preloaded for this game's races --
+        // load it on first sight; the next frames pick it up instead of the letter tile.
+        if (!unitSprite && window.UI.sprites.ensureUnitLoaded && !requestedUnitArt.has(unit.typeId)) {
+          requestedUnitArt.add(unit.typeId);
+          window.UI.sprites.ensureUnitLoaded(unit.typeId, race.id);
+        }
+        // "bigger" scales the drawn box up around its bottom-center anchor --
+        // the tile's normal bottom-inset stays fixed, extra size grows upward
+        // and sideways (see units.js's biggerPct doc comment).
+        const scale = window.UI.sprites.unitScale(unit);
+        const normalSize = ts - pad * 2;
+        const boxSize = normalSize * scale;
+        out.push({
+          civ, unit, race, visualPos, unitSprite, scale, screenX, screenY, boxSize,
+          // Slight alpha reduction on OWN hidden units only (own units are
+          // always fully visible to their own civ regardless of Hidden -- this
+          // is a "notice at a glance which of my units are hidden" affordance,
+          // not a fog-of-war effect; an opponent's hidden unit was skipped
+          // above). Applies uniformly in spectator mode (humanCivId null),
+          // where every civ's units are equally "own" to the viewer.
+          alpha: unit.conditions?.hidden ? 0.55 : 1,
+          baseUnit: window.GameData.getUnit(unit.typeId),
+          // Asked for once a frame, here: currentFrame advances a per-unit
+          // animation state machine.
+          frame: unitSprite && window.UI.sprites.currentFrame(unitSprite.manifest, "idle", unit),
+          boxX: screenX + ts / 2 - boxSize / 2,
+          // visualPos.bounce (see getVisualPos) lifts only the sprite's own
+          // box, not screenY itself: the colored disc under the unit and its
+          // shadow stay on the ground while the sprite hops above them, like
+          // footsteps rather than the whole unit bobbing as one rigid block.
+          boxY: screenY + pad + normalSize - boxSize - visualPos.bounce * ts,
+        });
+      }
+    }
+    return out.sort((a, b) => a.visualPos.y - b.visualPos.y || a.visualPos.x - b.visualPos.x);
+  }
+
+  /** Shadows of cities and structures. */
+  function castBuildingShadows(civs, map, visible, offsetX, offsetY, ts) {
+    const { wallHeight } = window.GameConfig.view.shadows;
+    // City and building art stands on a patch of ground it brings along; the
+    // walls meet that patch about this far up, in tiles. No contact shade:
+    // around the patch it would lift the whole patch off the map.
+    const PATCH = 0.17;
+    const standing = (img, x, y) => {
+      const h = ts * (img.naturalHeight / img.naturalWidth);
+      shadows.upright(img, wholeFrame(img), x * ts + offsetX, (y + 1) * ts + offsetY - h, ts, h, { patch: PATCH * ts / h, contact: false });
+    };
+    for (const civ of Object.values(civs)) {
+      for (const city of civ.cities) {
+        if (visible.has(city.y * map.width + city.x)) {
+          const sprite = window.UI.sprites.pickCityTier(civ.raceId, Math.floor(city.population));
+          if (sprite) standing(sprite.image, city.x, city.y);
+        }
+        for (const s of city.structures) {
+          if (!visible.has(s.y * map.width + s.x)) continue;
+          if (!window.GameData.getBuilding(s.id).isWall) {
+            const sprite = window.UI.sprites.pickBuilding(s.id, civ.raceId, s);
+            if (sprite) standing(sprite.image, s.x, s.y);
+            continue;
+          }
+          const wall = window.UI.sprites.pickWallSegment(s.id, civ.raceId, wallOrientation(map, civ.id, s.x, s.y), s);
+          if (wall) shadows.flat(wall.image, wholeFrame(wall.image), s.x * ts + offsetX, s.y * ts + offsetY, ts, ts, wallHeight);
+        }
+      }
+    }
+  }
+
+  /** Shadows of units, including the dying ones for as long as they stand. */
+  function castUnitShadows(unitsToDraw, dying, ts, now) {
+    // cx: middle of the tile, ground: middle of the coloured disc
+    const cast = (baseUnit, sprite, frame, x, y, size, cx, ground, alpha) => {
+      if (!sprite || baseUnit.castsShadow === false) return;
+      if (baseUnit.flying && shadows.isAloft(sprite.image, frame)) shadows.hover(sprite.image, frame, cx, ground, size, size, alpha);
+      else shadows.upright(sprite.image, frame, x, y, size, size, { alpha });
+    };
+    for (const u of unitsToDraw) {
+      cast(u.baseUnit, u.unitSprite, u.frame, u.boxX, u.boxY + u.visualPos.bounce * ts, u.boxSize,
+        u.screenX + ts / 2, u.screenY + ts * 0.8, u.alpha);
+    }
+    for (const { e, x, y } of dying) {
+      const sprite = window.UI.sprites.pickUnit(e.unit.typeId, e.raceId, e.unit);
+      if (!sprite) continue;
+      const size = ts * 0.78 * e.scale;
+      cast(window.GameData.getUnit(e.unit.typeId), sprite, window.UI.sprites.currentFrame(sprite.manifest, "idle", e.unit),
+        x - size / 2, y + ts * 0.39 - size, size, x, y + ts * 0.3, 1 - Math.max(0, Math.min(1, (now - e.start) / 260)));
+    }
+  }
+
+  /**
    * Race-colored "shadow" beneath a unit -- a squashed, slightly-oversized
    * oval sitting toward the bottom of the tile, as if cast by whatever's
    * standing there, rather than a solid tint filling the whole tile. Keeps
@@ -2270,6 +2397,7 @@ window.UI = window.UI || {};
   // of 90 deg (a purpose-drawn diagonal art avoids any 45-deg resampling).
   const ROAD_CARDINAL_ANGLE = { e: 0, s: 90, w: 180, n: 270 };
   const ROAD_DIAGONAL_ANGLE = { ne: 0, se: 90, sw: 180, nw: 270 };
+  const ROAD_DIRS = ["n", "e", "s", "w", "ne", "se", "sw", "nw"];
 
   // Shared by both the road and river overlays below -- rotates an
   // (already tile-sized) stub image around the tile's center by angleDeg.
@@ -2280,6 +2408,10 @@ window.UI = window.UI || {};
     ctx.drawImage(image, -ts / 2, -ts / 2, ts, ts);
     ctx.restore();
   }
+
+  /** The road on one tile as a single picture, by which neighbors it runs to:
+   *  a late game has hundreds of road tiles in view, up to nine pieces each. */
+  const roadPictures = new Map();
 
   /**
    * Draws the composited road overlay for one tile. `conn` has boolean
@@ -2297,12 +2429,22 @@ window.UI = window.UI || {};
       ctx.fillRect(screenX + (ts - roadW) / 2, screenY, roadW, ts);
       return;
     }
-    // hub first: fills the centre join (and is the whole graphic when isolated)
-    drawOverlayStub(ctx, hub.image, screenX, screenY, ts, 0);
-    for (const d of ["e", "s", "w", "n"])
-      if (conn[d]) drawOverlayStub(ctx, cardinal.image, screenX, screenY, ts, ROAD_CARDINAL_ANGLE[d]);
-    for (const d of ["ne", "se", "sw", "nw"])
-      if (conn[d]) drawOverlayStub(ctx, diagonal.image, screenX, screenY, ts, ROAD_DIAGONAL_ANGLE[d]);
+    const key = ROAD_DIRS.map((d) => (conn[d] ? d : "")).join();
+    let picture = roadPictures.get(key);
+    if (!picture) {
+      const size = cardinal.image.naturalWidth;
+      picture = document.createElement("canvas");
+      picture.width = picture.height = size;
+      const pen = picture.getContext("2d");
+      // hub first: fills the centre join (and is the whole graphic when isolated)
+      drawOverlayStub(pen, hub.image, 0, 0, size, 0);
+      for (const d of ["e", "s", "w", "n"])
+        if (conn[d]) drawOverlayStub(pen, cardinal.image, 0, 0, size, ROAD_CARDINAL_ANGLE[d]);
+      for (const d of ["ne", "se", "sw", "nw"])
+        if (conn[d]) drawOverlayStub(pen, diagonal.image, 0, 0, size, ROAD_DIAGONAL_ANGLE[d]);
+      roadPictures.set(key, picture);
+    }
+    ctx.drawImage(picture, screenX, screenY, ts, ts);
   }
 
   /** 8-neighbour road-connection flags for tile (x,y). `hasRoadAt(tx,ty)`
@@ -2455,675 +2597,6 @@ window.UI = window.UI || {};
     return orientation.startsWith("diagonal") ? "diagonal" : orientation;
   }
 
-  // --- River overlay: procedural curves ---------------------------------
-  //
-  // Unlike roads and the shoreline, rivers do NOT use the rotate-a-stub
-  // compositing technique any more (2026-09-09, user-directed: "rivers are
-  // very square... they turn at 90 degree angles"). That technique cannot
-  // draw anything but right angles here: it stamped a hub at the exact tile
-  // center plus one center->edge-midpoint band per connected edge, so a
-  // turning tile was two perpendicular axis-aligned bands meeting in a
-  // literal elbow. The stub art's own hand-authored wobble couldn't help --
-  // per doc/art_style_guide.md S10 it tapers to zero at the center and at
-  // the edge crossing, which is exactly where the turn happens.
-  //
-  // What replaces it: one quadratic Bezier per tile, through a waypoint
-  // jittered off the tile's center. Two properties make it work.
-  //
-  //  1. Every point is hashed from TILE COORDINATES, never from the tile
-  //     object -- drawRememberedTile is handed a fog snapshot rather than
-  //     the live tile, and both paths have to produce the identical curve.
-  //     The hash and the +-0.15-tile jitter are lifted from render3d.js's
-  //     riverHash/riverWaypoint (salts 11 and 13 included) so the 2D and 3D
-  //     views finally agree on where a river actually runs.
-  //
-  //  2. A direction's endpoint is not the edge MIDPOINT but the point where
-  //     the segment waypoint(self)->waypoint(neighbor) crosses the shared
-  //     boundary. That is what makes the curves join cleanly: the quadratic's
-  //     tangent at that endpoint is along (endpoint - waypoint(self)), and
-  //     since the endpoint lies ON that segment, the tangent is collinear
-  //     with waypoint(self)->waypoint(neighbor) -- which is the same line the
-  //     neighbor tile's own curve leaves along. No kink at the seam, and no
-  //     degenerate case to guard: for an east neighbor the two waypoints'
-  //     x-coordinates are >=0.7 tile apart and straddle the boundary, so the
-  //     crossing always exists and always lands within +-0.15 tile of the
-  //     edge's midpoint, well inside the edge.
-  //
-  // Still rendered UNDER roads (drawn first, right after terrain) so a road
-  // crossing a river reads as passing over it.
-
-  /** +-jitter of a waypoint off its tile center, in tile units. Matches
-   *  render3d.js's RIVER_WAYPOINT_JITTER exactly -- bounded well inside
-   *  TILE/2 so a waypoint can never wander into a neighbor's footprint. */
-  const RIVER_WAYPOINT_JITTER = 0.15;
-  /** Band width, in tile units, before RIVER_WIDTH_VARIATION swings it.
-   *
-   *  The retired river_cardinal.png averaged 0.14 (9px of 64, ranging
-   *  7-12), and matching that exactly was the first thing tried. It read as
-   *  too heavy once the band was a clean stroke rather than a rough painted
-   *  one -- a crisp edge makes the same width look wider. 0.105 was a
-   *  deliberate step down from the old art (2026-09-09, user-directed:
-   *  "generally (but not uniformly) narrower"). Halved again the same day
-   *  (user-directed: "about 50%") to 0.0525 -- RIVER_WIDTH_VARIATION is a
-   *  fraction of whatever this is, not an absolute, so it scales down with
-   *  it automatically and needed no separate change. RIVER_TEXTURE_WIDTH
-   *  below was halved alongside it to hold its own proportion to the band. */
-  const RIVER_BAND_WIDTH = 0.0525;
-  /** Sampled from the retired art, which in turn sampled the (since deleted)
-   *  assets/terrain/coast_1.png -- a river's blue must match the coast it empties into, or
-   *  the mouth reads as two different substances meeting. See art guide S10.
-   *  (#2c7694 was 91 of that PNG's 254 opaque pixels; the flecks below are
-   *  its next most common tone.) */
-  const RIVER_BASE_COLOR = "#2c7694";
-  /**
-   * BANKS (2026-09-09, user-directed: the first pass "read more like hard
-   * blue lines drawn over the terrain").
-   *
-   * A plain canvas stroke has a hard edge, so the band met the ground in a
-   * single-pixel blue-to-green cut -- something laid ON the map rather than
-   * part of it. The old PNG never had this problem: its band was painted with
-   * soft, uneven edges and a partly transparent fringe.
-   *
-   * Two wider, low-alpha strokes UNDER the band rebuild that fringe. Because
-   * they're translucent, they blend with whatever terrain is actually under
-   * them -- the same wash reads blue-green crossing plains and blue-tan
-   * crossing desert, without the renderer needing to know or sample the
-   * terrain color at all. That is the whole reason this is an alpha wash and
-   * not a third opaque color.
-   *
-   * This is NOT the rim the art guide's S10 constraint 1 rules out. That
-   * bans a DARKER outline drawn at full strength, which shows as a hard seam
-   * wherever two pieces meet. These are lighter than the band, soft, and
-   * butt-capped so two tiles' fringes abut exactly rather than overlapping
-   * into a darker bead (see the compositing note in drawRiverOverlay).
-   */
-  /** Pale sand/foam, sampled from assets/terrain/shore_cardinal.png (its
-   *  dominant tone, #e2dcc1). Reused deliberately: that stub is how this game
-   *  already draws water meeting land at every coastline, so a river reading
-   *  in the same language looks like part of the map rather than like a
-   *  second, unrelated water treatment. */
-  const RIVER_BANK_SAND = "#e2dcc1";
-  /** Shallow water between that dry bank and the channel proper. */
-  const RIVER_BANK_SHALLOW = "#4d86a0";
-  /** The ramp, widest first: dry sand, wet sand, shallows, shallows. Four
-   *  stops at low alpha rather than one or two strong ones -- each only adds
-   *  where a narrower stop doesn't cover it, so they accumulate into a
-   *  gradient instead of reading as two concentric outlines. Canvas has no
-   *  cheap blur, and a per-tile gradient object would mean an allocation per
-   *  tile per frame, so this is the ramp. */
-  const RIVER_BANK_STOPS = [
-    { scale: 3.20, color: RIVER_BANK_SAND, alpha: 0.09 },
-    { scale: 2.55, color: RIVER_BANK_SAND, alpha: 0.13 },
-    { scale: 1.90, color: RIVER_BANK_SHALLOW, alpha: 0.16 },
-    { scale: 1.40, color: RIVER_BANK_SHALLOW, alpha: 0.28 },
-  ];
-  /** Zoomed out past RIVER_WIDTH_MIN_TS the band is only a couple of pixels
-   *  wide and the intermediate stops land on the same pixels, so it drops to
-   *  one stop of each tone at roughly doubled alpha -- the same read for half
-   *  the strokes. That matters here specifically: minimum zoom is where the
-   *  whole map is on screen and every river tile on it is drawn at once. */
-  const RIVER_BANK_STOPS_FAR = [
-    { scale: 2.90, color: RIVER_BANK_SAND, alpha: 0.18 },
-    { scale: 1.50, color: RIVER_BANK_SHALLOW, alpha: 0.34 },
-  ];
-  /** Peak +-swing of the band's width, as a FRACTION of it -- so halving
-   *  RIVER_BAND_WIDTH above halved this variation's absolute swing right
-   *  along with it, with no edit needed here. At 0.42 against the current
-   *  0.0525 base the channel runs 0.030 to 0.075 tile: mostly narrower than
-   *  the old art, but still swelling to noticeably more than its own base at
-   *  the widest points, so the river still reads as varying rather than as
-   *  a uniform hairline. */
-  const RIVER_WIDTH_VARIATION = 0.42;
-  /** Pieces per channel. The width is constant within a piece, so this sets
-   *  how finely the swell is followed; at 6 the step between adjacent pieces
-   *  is well under a pixel at every zoom, including across a tile boundary. */
-  const RIVER_WIDTH_STEPS = 6;
-  /** Same, for the four bank passes -- coarser because they are soft and
-   *  translucent, and because they are the passes that repeat. */
-  const RIVER_BANK_WIDTH_STEPS = 3;
-  /** Below this rendered tile size the variation is sub-pixel, so the river
-   *  is stroked once per channel at a flat width instead -- which is also
-   *  where the most river tiles are on screen at once. */
-  const RIVER_WIDTH_MIN_TS = 20;
-  /** Lighter flecks along the band. NOT an outline either, same reasoning.
-   *  Halved alongside RIVER_BAND_WIDTH so the flecks keep the same
-   *  proportion to the (now narrower) band rather than looking oversized
-   *  next to it. */
-  const RIVER_TEXTURE_COLOR = "#3e85a1";
-  const RIVER_TEXTURE_WIDTH = 0.0275;
-  const RIVER_TEXTURE_ALPHA = 0.5;
-  /** Below this rendered tile size the flecks are sub-pixel and just muddy
-   *  the band's color, so the river is drawn flat instead. */
-  const RIVER_TEXTURE_MIN_TS = 18;
-  /** How far past a crossing point a band runs, in tile units. Art guide S10
-   *  constraint 3: a flat butt join between two rimless fills still leaves a
-   *  faint seam, which is why the old stubs overshot the tile center. Same
-   *  fix, moved to the tile boundary. */
-  const RIVER_OVERSHOOT = 0.045;
-  /** Radius of the pool at a spring/mouth's waypoint, in tile units. The old
-   *  river_hub.png was 12px of 64 across, i.e. this doubled. */
-  const RIVER_POOL_RADIUS = 0.09;
-
-  /**
-   * BRAIDED REACHES (2026-09-09, user-directed: "in some rare tiles, the
-   * river split and rejoined itself, forming a small island").
-   *
-   * On a fraction of through-tiles a side channel peels off the main one and
-   * rejoins it a little downstream, leaving a lens of land in midstream.
-   * Both of its ends sit ON the main curve rather than at the tile's
-   * crossing points, so the tile still meets its neighbours exactly as an
-   * unbraided one would and no neighbour needs to know about it.
-   *
-   * Kept deliberately rare. An eyot is a thing you notice once while looking
-   * at a river, not a feature of rivers in general -- at this rate a
-   * reference map gets five or six of them.
-   */
-  const RIVER_BRAID_CHANCE = 0.045;
-  /** Where along the main curve the side channel leaves and rejoins. Kept
-   *  off the ends so both junctions stay well inside the tile, and wide
-   *  enough apart that the island is longer than it is broad -- a stubby
-   *  one reads as a bubble in the river rather than as land. */
-  const RIVER_BRAID_T = 0.13;
-  /** Cubic handle length for each leg, as a fraction of that leg's span.
-   *  This is what controls how gently the water separates: near 0 the branch
-   *  would kink away from the main channel at a hard angle (the "jug handle"
-   *  the first attempt had), while too large overshoots and the strand bulges
-   *  before it has finished dividing. ~0.55 is the usual value for a Bezier
-   *  approximating a circular arc, and it reads right here too. */
-  const RIVER_BRAID_HANDLE = 0.55;
-  /** How far the side channel bows off the main one, in tile units. Bounded
-   *  by what the tile can hold: the waypoint is already up to 0.15 off
-   *  centre and the band plus its banks reach ~0.15 further, so much past
-   *  this and the island's far bank starts spilling onto the next tile. */
-  const RIVER_BRAID_BULGE = 0.19;
-  /** The flow divides, so neither strand runs at full width -- and the
-   *  narrower they are, the more land is left between them to read as an
-   *  island rather than as one wide channel with a streak in it. */
-  const RIVER_BRAID_MAIN_WIDTH = 0.78;
-  const RIVER_BRAID_SIDE_WIDTH = 0.58;
-
-  const RIVER_DX = { n: 0, s: 0, e: 1, w: -1 };
-  const RIVER_DY = { n: -1, s: 1, e: 0, w: 0 };
-
-  /** Integer hash -> 0..1. Same constants as render3d.js's riverHash, so
-   *  both renderers place a given tile's waypoint identically. */
-  function riverHash(tx, ty, salt) {
-    let h = (tx * 374761393 + ty * 668265263 + salt * 2246822519) | 0;
-    h = (h ^ (h >>> 13)) * 1274126177 | 0;
-    h = h ^ (h >>> 16);
-    return ((h >>> 0) % 100000) / 100000;
-  }
-
-  /** Tile (tx,ty)'s river waypoint, in tile units relative to tile
-   *  (ox,oy)'s top-left corner. A water tile uses its exact center rather
-   *  than a jittered point -- it carries no river of its own, it is just the
-   *  thing a mouth aims at (same rule as render3d.js's buildRiverNetwork). */
-  function riverWaypoint(tx, ty, ox, oy, isWater) {
-    const jx = isWater ? 0 : (riverHash(tx, ty, 11) - 0.5) * 2 * RIVER_WAYPOINT_JITTER;
-    const jy = isWater ? 0 : (riverHash(tx, ty, 13) - 0.5) * 2 * RIVER_WAYPOINT_JITTER;
-    return { x: (tx - ox) + 0.5 + jx, y: (ty - oy) + 0.5 + jy };
-  }
-
-  /** Where segment S->N crosses the tile boundary in direction `dir`. See
-   *  this section's header for why the denominators can't be zero. */
-  function riverCrossing(S, N, dir) {
-    if (dir === "e" || dir === "w") {
-      const bx = dir === "e" ? 1 : 0;
-      const t = (bx - S.x) / (N.x - S.x);
-      return { x: bx, y: S.y + t * (N.y - S.y) };
-    }
-    const by = dir === "s" ? 1 : 0;
-    const t = (by - S.y) / (N.y - S.y);
-    return { x: S.x + t * (N.x - S.x), y: by };
-  }
-
-  /**
-   * Builds a river tile's geometry: the waypoint plus one quadratic Bezier
-   * per channel, each already oriented so t=0..1 runs DOWNSTREAM (which is
-   * what lets drawRiverGlint just march t forward without caring about
-   * layout). Pure geometry, no drawing -- returned in tile units relative to
-   * the tile's own top-left corner.
-   *
-   * `isWaterAt(tx,ty)` must answer from whichever source the caller is
-   * rendering (live tiles vs. fog snapshots), same convention as
-   * roadConnections/shoreConnections.
-   */
-  function riverGeometry(hasRiver, x, y, isWaterAt, flowTo) {
-    const dirs = [];
-    for (const d of ["n", "e", "s", "w"]) if (hasRiver[d]) dirs.push(d);
-    if (!dirs.length) return null;
-
-    const S = riverWaypoint(x, y, x, y, false);
-    const ends = {};
-    for (const d of dirs) {
-      const nx = x + RIVER_DX[d], ny = y + RIVER_DY[d];
-      const water = isWaterAt ? !!isWaterAt(nx, ny) : false;
-      const N = riverWaypoint(nx, ny, x, y, water);
-      const C = riverCrossing(S, N, d);
-      let end = C;
-      if (!water) {
-        // Overshoot into the neighbor so the two bands merge. In raster
-        // order the neighbor's own terrain fill erases this overshoot and
-        // then lays down its own back the other way, so both sides of the
-        // boundary end up covered either way. A MOUTH gets no overshoot:
-        // the water tile draws no band to merge with, and painting river
-        // onto water is exactly what art guide S10 rules out.
-        const vx = N.x - S.x, vy = N.y - S.y;
-        const len = Math.hypot(vx, vy) || 1;
-        end = { x: C.x + (vx / len) * RIVER_OVERSHOOT, y: C.y + (vy / len) * RIVER_OVERSHOOT };
-      }
-      ends[d] = end;
-    }
-
-    // Downstream edge, from worldgen. Absent on two kinds of tile, and the
-    // difference matters:
-    //  - an endorheic TERMINUS, a tile a river flows into and never out of.
-    //    Genuinely has no outflow; water arrives and stops. Correct as null.
-    //  - any tile on a map generated before riverFlowTo existed. Here null
-    //    means "unknown", and there is no sound way to guess it. A local
-    //    rule that reads only one tile's own flags cannot be coherent: a
-    //    river running east then turning north gives the corner {w,n} and
-    //    the tile above it {s,e}, and any fixed direction precedence makes
-    //    one of those pairs point at each other. Rather than ship water
-    //    flowing two ways at one seam, `flowKnown` is false on those maps
-    //    and the glint pass sits it out -- an old save gets the new curves,
-    //    just not the current. New maps always have it.
-    const out = (flowTo && hasRiver[flowTo]) ? flowTo : null;
-    const channels = [];
-    let flowKnown = !!out;
-
-    if (dirs.length === 1) {
-      const d = dirs[0];
-      // Outward for a spring or a mouth (the one connection IS the outflow),
-      // inward for an endorheic terminus, which has no outflow at all. A
-      // terminus is indistinguishable from an old-save tile here -- both
-      // have a null `out` -- so both end up with flowKnown false and no
-      // glint. That's the right outcome either way: these are one-stub
-      // tiles, and a highlight on a stub reads as noise, not as current.
-      channels.push(out === d
-        ? quadToCubic(S, mid(S, ends[d]), ends[d], 1)
-        : quadToCubic(ends[d], mid(S, ends[d]), S, 1));
-    } else {
-      // The main channel is the most-opposed pair of directions, so a
-      // through-flow curves and any extra branch hangs off it rather than
-      // the curve being picked arbitrarily. For the overwhelmingly common
-      // two-connection tile this is just those two.
-      let a = dirs[0], b = dirs[1], bestDot = Infinity;
-      for (let i = 0; i < dirs.length; i++) {
-        for (let j = i + 1; j < dirs.length; j++) {
-          const u = norm(ends[dirs[i]], S), v = norm(ends[dirs[j]], S);
-          const dot = u.x * v.x + u.y * v.y;
-          if (dot < bestDot) { bestDot = dot; a = dirs[i]; b = dirs[j]; }
-        }
-      }
-      // Orient downstream: whichever of the pair is the outflow ends the
-      // curve. When the outflow is a tributary spoke rather than one of the
-      // main pair (possible at a junction), the main channel's own direction
-      // isn't determined by it, so treat flow as unknown rather than guess.
-      if (out && out !== a && out !== b) flowKnown = false;
-      const main = out === a
-        ? quadToCubic(ends[b], S, ends[a], 1)
-        : quadToCubic(ends[a], S, ends[b], 1);
-      channels.push(main);
-
-      // Rare braid: a side channel divides off the main one and rejoins it
-      // downstream, leaving a small island in midstream (2026-09-09,
-      // user-directed). Both ends sit ON the main curve rather than at the
-      // tile's crossing points, so the tile still meets its neighbours
-      // exactly as an unbraided one would -- the braid is entirely internal
-      // and no neighbour needs to know about it.
-      //
-      // Built as TWO cubics meeting at the widest point, rather than one
-      // curve bowed sideways (2026-09-09, user-directed: the first attempt
-      // "reads as a forced jug-handle shape, rather than a natural branch
-      // aligning to the flow of the water"). That is exactly what a single
-      // bowed curve gives you: its tangent where it meets the main channel
-      // points sideways, so the branch appears to hang off the river instead
-      // of dividing from it. Here the tangents at A and B are taken FROM the
-      // main curve and imposed on the side channel, so the water separates
-      // and recombines travelling in the direction it was already going, and
-      // the two strands enclose a long lens instead of a loop.
-      if (dirs.length === 2 && riverHash(x, y, 53) < RIVER_BRAID_CHANCE) {
-        const [M0, M1, M2, M3] = main;
-        const tA = RIVER_BRAID_T, tB = 1 - RIVER_BRAID_T;
-        const A = cubicAt(M0, M1, M2, M3, tA);
-        const B = cubicAt(M0, M1, M2, M3, tB);
-        const TA = cubicTangent(M0, M1, M2, M3, tA);
-        const TB = cubicTangent(M0, M1, M2, M3, tB);
-        const mid5 = cubicAt(M0, M1, M2, M3, 0.5);
-        const T5 = cubicTangent(M0, M1, M2, M3, 0.5);
-        // Perpendicular to the flow at the widest point -- offset across the
-        // current, which is where an island sits, not along it.
-        const nx = -T5.y, ny = T5.x;
-        const p = { x: mid5.x + nx * RIVER_BRAID_BULGE, y: mid5.y + ny * RIVER_BRAID_BULGE };
-        const q = { x: mid5.x - nx * RIVER_BRAID_BULGE, y: mid5.y - ny * RIVER_BRAID_BULGE };
-        const dp = Math.hypot(p.x - 0.5, p.y - 0.5), dq = Math.hypot(q.x - 0.5, q.y - 0.5);
-        // Toward whichever side leaves more room inside the tile -- on a bend
-        // the outside runs out of tile first. Where both sides are equivalent
-        // (a straight reach) the hash picks, so the islands don't all sit on
-        // the same bank.
-        const K = Math.abs(dp - dq) < 0.04
-          ? (riverHash(x, y, 59) < 0.5 ? p : q)
-          : (dp < dq ? p : q);
-        const hA = Math.hypot(K.x - A.x, K.y - A.y) * RIVER_BRAID_HANDLE;
-        const hB = Math.hypot(B.x - K.x, B.y - K.y) * RIVER_BRAID_HANDLE;
-        // Leg 1: leaves A along the main flow, arrives at the island's widest
-        // point already turned back parallel to it. Leg 2 mirrors it, so the
-        // two meet at K with the same tangent and the join is invisible.
-        channels.push([A,
-          { x: A.x + TA.x * hA, y: A.y + TA.y * hA },
-          { x: K.x - T5.x * hA, y: K.y - T5.y * hA },
-          K, RIVER_BRAID_SIDE_WIDTH]);
-        channels.push([K,
-          { x: K.x + T5.x * hB, y: K.y + T5.y * hB },
-          { x: B.x - TB.x * hB, y: B.y - TB.y * hB },
-          B, RIVER_BRAID_SIDE_WIDTH]);
-        // The flow divides, so the main strand doesn't carry it all either.
-        main[4] = RIVER_BRAID_MAIN_WIDTH;
-      }
-
-      for (const d of dirs) {
-        if (d === a || d === b) continue;
-        // A tributary spoke, drawn into the waypoint the main channel
-        // already passes through, so the junction reads as a confluence.
-        // Always inward: a spoke that isn't the outflow is by definition an
-        // inflow, and if the spoke IS the outflow we've already given up on
-        // knowing the direction just above.
-        channels.push(quadToCubic(ends[d], mid(S, ends[d]), S, 1));
-      }
-    }
-    return { S, channels, isolated: dirs.length === 1, flowKnown };
-  }
-
-  function mid(p, q) { return { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 }; }
-  function norm(p, o) {
-    const dx = p.x - o.x, dy = p.y - o.y;
-    const len = Math.hypot(dx, dy) || 1;
-    return { x: dx / len, y: dy / len };
-  }
-
-  // Channels are CUBIC Beziers -- [P0, P1, P2, P3, widthScale].
-  //
-  // A tile's own channel is naturally a quadratic (two crossings and the
-  // waypoint between them), and was one until braided reaches arrived. A
-  // braid's side channel has to leave the main curve travelling in the same
-  // direction the main curve is travelling and rejoin it the same way, or it
-  // reads as a handle stuck on the side of the river rather than as the water
-  // dividing. That means fixing the tangent at BOTH ends independently, and a
-  // quadratic cannot: it has one control point, so its start tangent and its
-  // "pull" are the same vector. Cubics can, so everything is a cubic and the
-  // quadratics are exactly converted on the way in.
-  const lerp = (p, q, t) => ({ x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t });
-
-  /** Exact quadratic -> cubic promotion (same curve, no approximation). */
-  function quadToCubic(Q0, Q1, Q2, widthScale) {
-    return [
-      Q0,
-      { x: Q0.x + (2 / 3) * (Q1.x - Q0.x), y: Q0.y + (2 / 3) * (Q1.y - Q0.y) },
-      { x: Q2.x + (2 / 3) * (Q1.x - Q2.x), y: Q2.y + (2 / 3) * (Q1.y - Q2.y) },
-      Q2,
-      widthScale,
-    ];
-  }
-
-  /** Cubic point at t. */
-  function cubicAt(P0, P1, P2, P3, t) {
-    const a = lerp(P0, P1, t), b = lerp(P1, P2, t), c = lerp(P2, P3, t);
-    const d = lerp(a, b, t), e = lerp(b, c, t);
-    return lerp(d, e, t);
-  }
-
-  /** Unit tangent at t. Falls back through the degenerate cases where a
-   *  control point coincides with its endpoint and the first derivative
-   *  vanishes. */
-  function cubicTangent(P0, P1, P2, P3, t) {
-    const u = 1 - t;
-    let dx = 3 * u * u * (P1.x - P0.x) + 6 * u * t * (P2.x - P1.x) + 3 * t * t * (P3.x - P2.x);
-    let dy = 3 * u * u * (P1.y - P0.y) + 6 * u * t * (P2.y - P1.y) + 3 * t * t * (P3.y - P2.y);
-    let len = Math.hypot(dx, dy);
-    if (len < 1e-9) { dx = P3.x - P0.x; dy = P3.y - P0.y; len = Math.hypot(dx, dy) || 1; }
-    return { x: dx / len, y: dy / len };
-  }
-
-  /** The exact sub-arc between u0 and u1, as its own cubic -- de Casteljau
-   *  twice, so splitting a channel into pieces to vary its width doesn't
-   *  change the shape at all. */
-  function cubicSub(P0, P1, P2, P3, u0, u1) {
-    // Right half at u0 gives the curve over [u0, 1], reparametrised to [0,1].
-    let a = lerp(P0, P1, u0), b = lerp(P1, P2, u0), c = lerp(P2, P3, u0);
-    let d = lerp(a, b, u0), e = lerp(b, c, u0);
-    let f = lerp(d, e, u0);
-    const R0 = f, R1 = e, R2 = c, R3 = P3;
-    // ...then the left half of THAT at the rescaled u1.
-    const t = u0 >= 1 ? 0 : (u1 - u0) / (1 - u0);
-    a = lerp(R0, R1, t); b = lerp(R1, R2, t); c = lerp(R2, R3, t);
-    d = lerp(a, b, t); e = lerp(b, c, t);
-    f = lerp(d, e, t);
-    return [R0, a, d, f];
-  }
-
-  /**
-   * Width multiplier at a point, as a fraction of the base band width
-   * (2026-09-09, user-directed: "vary the width of the river from time to
-   * time"). A real river narrows and widens along its length, and the retired
-   * PNG had that built into its art -- its band ran anywhere from 7 to 12px
-   * of 64. A single-width stroke reads as pipe, which is half of why the
-   * first pass looked drawn-on.
-   *
-   * Two non-harmonic sines over MAP position, ~7 and ~17 tiles, so the width
-   * swells and narrows over several tiles rather than flickering tile to tile.
-   *
-   * Taking map position (not tile position, and not a per-tile hash) is the
-   * load-bearing part: the width at a shared crossing point has to come out
-   * the same from both tiles, or every tile boundary shows a step in the
-   * river's silhouette -- which would put the grid right back on screen.
-   */
-  function riverWidthAt(mx, my) {
-    return 1 + RIVER_WIDTH_VARIATION * (
-      0.62 * Math.sin(mx * 0.90 + my * 0.50)
-      + 0.38 * Math.sin(mx * 0.37 - my * 0.83 + 1.7)
-    );
-  }
-
-  /** Strokes every channel of `geo`, split into RIVER_WIDTH_STEPS pieces so
-   *  the width can follow riverWidthAt along the course. Sub-arcs butt rather
-   *  than overlap: at alpha < 1 an overlap would double-composite into a
-   *  visible band at each seam. They meet on the same curve with the same
-   *  tangent, and adjacent widths differ by well under a pixel, so butting
-   *  costs nothing. */
-  function strokeRiverChannels(ctx, geo, x, y, px, py, ts, baseWidth, steps) {
-    const K = ts >= RIVER_WIDTH_MIN_TS ? (steps || RIVER_WIDTH_STEPS) : 1;
-    for (const ch of geo.channels) {
-      const [P0, P1, P2, P3] = ch;
-      // A braided tile divides the flow, so its strands each carry less than
-      // the full width (see riverGeometry). Every other channel is 1.
-      const w = baseWidth * (ch[4] || 1);
-      for (let k = 0; k < K; k++) {
-        const u0 = k / K, u1 = (k + 1) / K;
-        const [Q0, Q1, Q2, Q3] = cubicSub(P0, P1, P2, P3, u0, u1);
-        const m = cubicAt(P0, P1, P2, P3, (u0 + u1) / 2);
-        ctx.lineWidth = K === 1 ? w : w * riverWidthAt(x + m.x, y + m.y);
-        ctx.beginPath();
-        ctx.moveTo(px(Q0), py(Q0));
-        ctx.bezierCurveTo(px(Q1), py(Q1), px(Q2), py(Q2), px(Q3), py(Q3));
-        ctx.stroke();
-      }
-    }
-  }
-
-  function drawRiverOverlay(ctx, screenX, screenY, ts, hasRiver, x, y, isWaterAt, now, flowTo) {
-    if (!hasRiver || !(hasRiver.n || hasRiver.s || hasRiver.e || hasRiver.w)) return;
-    const geo = riverGeometry(hasRiver, x, y, isWaterAt, flowTo);
-    if (!geo) return;
-    const px = (p) => screenX + p.x * ts;
-    const py = (p) => screenY + p.y * ts;
-
-    ctx.save();
-    ctx.lineJoin = "round";
-    const path = () => {
-      ctx.beginPath();
-      for (const [P0, P1, P2, P3] of geo.channels) {
-        ctx.moveTo(px(P0), py(P0));
-        ctx.bezierCurveTo(px(P1), py(P1), px(P2), py(P2), px(P3), py(P3));
-      }
-    };
-
-    // Passes 1-2 -- the soft banks, widest and faintest first, so the river
-    // fades into the ground instead of being cut out of it. See
-    // RIVER_BANK_STOPS. Butt caps, per the alpha rule below.
-    //
-    // Floor lowered 2 -> 1 alongside the RIVER_BAND_WIDTH halving above
-    // (2026-09-09) -- at 2 it silently ate the requested reduction at
-    // anything zoomed further out than about 75%: by 50% zoom the "narrower"
-    // river measured only 73% of the old width, and by 25% zoom the two were
-    // pixel-identical, since both hit the same floor. 1 matches
-    // RIVER_TEXTURE_WIDTH's own floor a few lines below and keeps the band
-    // at roughly half the old width across the zoom range players actually
-    // use, not just at 100%.
-    const bandW = Math.max(1, ts * RIVER_BAND_WIDTH);
-    ctx.lineCap = "butt";
-    const near = ts >= RIVER_WIDTH_MIN_TS;
-    // Coarser subdivision than the channel: these are soft and translucent,
-    // so following the width swell finely buys nothing visible, and this is
-    // the pass that repeats.
-    for (const stop of (near ? RIVER_BANK_STOPS : RIVER_BANK_STOPS_FAR)) {
-      ctx.strokeStyle = stop.color;
-      ctx.globalAlpha = stop.alpha;
-      strokeRiverChannels(ctx, geo, x, y, px, py, ts, bandW * stop.scale, RIVER_BANK_WIDTH_STEPS);
-    }
-    ctx.globalAlpha = 1;
-
-    // Pass 3 -- the channel itself. Flat, opaque, round caps. Opaque and
-    // round is what lets it overshoot into the neighbor harmlessly: two
-    // tiles' bands overlap in the same color, which is the seam insurance
-    // the old stubs got from starting a few px past the tile center. It is
-    // also what hides the joins between the width-varied pieces.
-    ctx.lineCap = "round";
-    ctx.strokeStyle = RIVER_BASE_COLOR;
-    strokeRiverChannels(ctx, geo, x, y, px, py, ts, bandW);
-
-    // Pass 4 -- broken lighter flecks along the band, standing in for the
-    // scattered texture dabs the retired PNG was painted with. Deliberately
-    // DASHED rather than a continuous centre stripe: a solid lighter line
-    // running the length of the band makes the river read as a length of
-    // pipe, which is exactly how the first version of this looked. The dash
-    // phase is hashed per tile so the flecks don't line up into a repeating
-    // pattern across a long course.
-    //
-    // Butt caps here, and this is a rule rather than a detail: a pass drawn
-    // at alpha < 1 must not use round caps, because two tiles' overshooting
-    // caps would then double-composite into a visibly darker bead sitting
-    // exactly on the tile boundary -- reintroducing the grid this whole
-    // change exists to hide. At alpha 1 (pass 1) the same overlap is
-    // invisible and useful; below 1 it has to butt.
-    if (ts >= RIVER_TEXTURE_MIN_TS) {
-      ctx.lineCap = "butt";
-      ctx.globalAlpha = RIVER_TEXTURE_ALPHA;
-      ctx.strokeStyle = RIVER_TEXTURE_COLOR;
-      ctx.lineWidth = Math.max(1, ts * RIVER_TEXTURE_WIDTH);
-      ctx.setLineDash([ts * 0.16, ts * 0.26]);
-      ctx.lineDashOffset = riverHash(x, y, 29) * ts * 0.42;
-      path();
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.globalAlpha = 1;
-    }
-
-    // A spring, a mouth or a terminus gets a small pool at its waypoint --
-    // the old art did this with river_hub.png, which was stamped on every
-    // river tile. Only the isolated case needs it now: everywhere else the
-    // curve already runs through the waypoint continuously.
-    if (geo.isolated) {
-      // Banked with the same ramp as the channel, so a spring pool has the
-      // soft edge the rest of the course does rather than being a hard dot.
-      for (const stop of (near ? RIVER_BANK_STOPS : RIVER_BANK_STOPS_FAR)) {
-        ctx.globalAlpha = stop.alpha;
-        ctx.fillStyle = stop.color;
-        ctx.beginPath();
-        ctx.arc(px(geo.S), py(geo.S), ts * RIVER_POOL_RADIUS * stop.scale, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = RIVER_BASE_COLOR;
-      ctx.beginPath();
-      ctx.arc(px(geo.S), py(geo.S), ts * RIVER_POOL_RADIUS, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
-
-    if (now !== null && now !== undefined) drawRiverGlints(ctx, geo, screenX, screenY, ts, x, y, now);
-  }
-
-  // --- Flowing water --------------------------------------------------
-  // Rivers were, before this, the only water on the map that didn't move at
-  // all: ocean and coast tiles animated (first as sprite frames, now as the
-  // procedural waves of drawWaterTile). A faint highlight slides downstream
-  // along each tile's own curve.
-  //
-  // On the project's no-flashing rule (photosensitivity), the same reasoning
-  // daynight.js's flickerWave sets out applies here:
-  //  - 0.36Hz, two orders of magnitude below the 3-60Hz band that provokes
-  //    photosensitive responses, and slow enough to read as a current rather
-  //    than a blink;
-  //  - a sin() envelope over the glint's whole travel, so it ramps in and
-  //    back out instead of ever switching on;
-  //  - a second, non-harmonic period on the amplitude so the cycle never
-  //    settles into a visible loop;
-  //  - phase hashed per tile, so there is no synchronized brightness change
-  //    anywhere on screen;
-  //  - low amplitude, on a ribbon a sixth of a tile wide.
-  //
-  // The sin() envelope also happens to solve the seam problem for free. Each
-  // tile strokes its own path, so a scrolling dash pattern (setLineDash +
-  // lineDashOffset) could never line its phase up across a tile boundary and
-  // would show a discontinuity at every one. A glint that has already faded
-  // to nothing before it reaches the boundary needs no alignment at all.
-  /** ms for one glint to travel one tile: 0.36Hz. */
-  const RIVER_GLINT_PERIOD_MS = 2800;
-  /** Second, deliberately non-harmonic period modulating amplitude. */
-  const RIVER_GLINT_BREATH_MS = 3700;
-  const RIVER_GLINT_ALPHA = 0.20;
-  const RIVER_GLINT_COLOR = "#a8d2e6";
-  /** Half-length of a glint in Bezier t, i.e. about a seventh of a tile. */
-  const RIVER_GLINT_HALF_T = 0.07;
-  const RIVER_GLINT_WIDTH = 0.05;
-  /** Below this rendered tile size the whole band is only a few px wide and
-   *  a highlight inside it is sub-pixel -- it stops reading as a current and
-   *  starts reading as shimmer on a line. Zoomed that far out there are also
-   *  the most river tiles on screen at once, so this is where skipping is
-   *  cheapest as well as most correct. */
-  const RIVER_GLINT_MIN_TS = 24;
-
-  function drawRiverGlints(ctx, geo, screenX, screenY, ts, x, y, now) {
-    if (!geo.flowKnown) return; // see riverGeometry's note on `out`
-    if (ts < RIVER_GLINT_MIN_TS) return;
-    if (window.UI.motion && window.UI.motion.isReduced()) return;
-    const px = (p) => screenX + p.x * ts;
-    const py = (p) => screenY + p.y * ts;
-    const phase = riverHash(x, y, 29);
-    ctx.save();
-    ctx.strokeStyle = RIVER_GLINT_COLOR;
-    ctx.lineWidth = Math.max(1, ts * RIVER_GLINT_WIDTH);
-    ctx.lineCap = "round";
-    for (let i = 0; i < geo.channels.length; i++) {
-      const [P0, P1, P2, P3] = geo.channels[i];
-      // Channels of a junction -- or the two strands around a braided
-      // island -- are offset from each other as well as from other tiles,
-      // so neither a confluence nor a divide glints in unison.
-      const ph = (phase + i * 0.37) % 1;
-      const t = ((now / RIVER_GLINT_PERIOD_MS) + ph) % 1;
-      const breath = 0.8 + 0.2 * Math.sin(now / RIVER_GLINT_BREATH_MS + ph * Math.PI * 2);
-      ctx.globalAlpha = Math.sin(Math.PI * t) * RIVER_GLINT_ALPHA * breath;
-      const a = cubicAt(P0, P1, P2, P3, Math.max(0, t - RIVER_GLINT_HALF_T));
-      const b = cubicAt(P0, P1, P2, P3, Math.min(1, t + RIVER_GLINT_HALF_T));
-      ctx.beginPath();
-      ctx.moveTo(px(a), py(a));
-      ctx.lineTo(px(b), py(b));
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
   // --- Procedural ocean / coast waves ---------------------------------
   // Water used to be a 64px sprite strip (2-4 frames at 2-4fps), which read
   // as choppy and artificial: a handful of pre-drawn squiggles hopping from
@@ -3151,11 +2624,28 @@ window.UI = window.UI || {};
   // (well under 0.1Hz), phases are hashed per line, and the peak alpha is
   // low -- there is no synchronized or rapid luminance change anywhere.
   //
-  // Each wave layer is drawn as N*SEGMENTS short segments whose alpha is
-  // quantized to WAVE_LEVELS steps and batched into one stroke per level, so
-  // a tile costs a handful of stroke() calls rather than one per segment.
+  // Each wave layer is N*SEGMENTS short segments whose alpha is quantized to
+  // WAVE_LEVELS steps. All tiles in view are gathered first and then drawn
+  // level by level (addWaves/flushWaves), each segment as a thin rectangle
+  // slanted to follow the line. Not as stroked paths: the graphics card takes
+  // thousands of rectangles in one go, while paths are slow both ways --
+  // a few per tile add up, and one across the whole sea costs a mask the size
+  // of the screen (2026-12-22, measured).
   const TAU = Math.PI * 2;
-  const WATER_WAVE_SEGMENTS = 8;
+  /** Integer hash -> 0..1, for what sets one wave line apart from the next. */
+  function lineHash(line, salt) {
+    let h = (line * 374761393 + salt * 2246822519) | 0;
+    h = (h ^ (h >>> 13)) * 1274126177 | 0;
+    h = h ^ (h >>> 16);
+    return ((h >>> 0) % 100000) / 100000;
+  }
+  /** [tile size below which, segments per line]: the smaller the tile, the
+   *  fewer do, as the line then bends by less than a pixel in between. */
+  const WATER_WAVE_SEGMENTS = [[20, 2], [40, 4], [Infinity, 8]];
+  const WATER_WAVE_MAX_SEGMENTS = 8;
+  /** Wave lines that would change the water by less than this many of the 255
+   *  steps of a color are left out. Nobody can see them. */
+  const WATER_WAVE_MIN_STEPS = 1.5;
   const WATER_WAVE_LEVELS = 8;
   /** Below this tile size a wave line is sub-pixel thin and only shimmers;
    *  the flat base fill alone reads better, and it is also where the most
@@ -3192,9 +2682,9 @@ window.UI = window.UI || {};
 
   // Scratch buffers, reused across tiles -- water is the most common tile
   // on most maps, so this is hot enough to be worth not allocating per call.
-  const waterYs = new Float32Array(WATER_MAX_LINES * (WATER_WAVE_SEGMENTS + 1));
-  const waterLevels = new Uint8Array(WATER_MAX_LINES * WATER_WAVE_SEGMENTS);
-  const waterWhiteLevels = new Uint8Array(WATER_MAX_LINES * WATER_WAVE_SEGMENTS);
+  const waterYs = new Float32Array(WATER_MAX_LINES * (WATER_WAVE_MAX_SEGMENTS + 1));
+  const waterLevels = new Uint8Array(WATER_MAX_LINES * WATER_WAVE_MAX_SEGMENTS);
+  const waterWhiteLevels = new Uint8Array(WATER_MAX_LINES * WATER_WAVE_MAX_SEGMENTS);
   const waterPaletteCache = new Map();
 
   function mixRgb(a, b, k) {
@@ -3211,49 +2701,49 @@ window.UI = window.UI || {};
     const style = WATER_STYLES[terrainId] || WATER_STYLES.coast;
     const hex = window.GameData.TERRAIN[terrainId].waterColor;
     const rgb = [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+    const contrast = (target, mix) => mix * Math.max(...rgb.map((v, i) => Math.abs(target[i] - v)));
     const palette = {
       base: `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`,
       crest: mixRgb(rgb, WATER_CREST_TARGET, style.crestMix),
       shade: mixRgb(rgb, WATER_SHADE_TARGET, style.shadeMix),
       white: mixRgb(rgb, WATER_CREST_TARGET, style.whiteMix),
+      crestContrast: contrast(WATER_CREST_TARGET, style.crestMix),
+      shadeContrast: contrast(WATER_SHADE_TARGET, style.shadeMix),
+      whiteContrast: contrast(WATER_CREST_TARGET, style.whiteMix),
     };
     waterPaletteCache.set(terrainId, palette);
     return palette;
   }
 
-  /** Strokes one layer of the wave lines already sampled into waterYs and
-   *  the given per-segment `levels` array: one batched stroke per alpha
-   *  level. `dropY` shifts the whole layer down (in tile units) -- how the
-   *  shade layer sits just under the crest layer. */
-  function strokeWaveLayer(ctx, screenX, screenY, ts, lines, levels, color, width, alphaMax, dropY) {
-    const S = WATER_WAVE_SEGMENTS, L = WATER_WAVE_LEVELS;
-    ctx.strokeStyle = color;
-    ctx.lineWidth = width;
-    for (let level = 1; level <= L; level++) {
-      let any = false;
-      ctx.beginPath();
-      for (let k = 0; k < lines; k++) {
-        let prev = -2;
-        for (let i = 0; i < S; i++) {
-          if (levels[k * S + i] !== level) continue;
-          const x0 = screenX + (i / S) * ts;
-          const x1 = screenX + ((i + 1) / S) * ts;
-          const y0 = screenY + (waterYs[k * (S + 1) + i] + dropY) * ts;
-          const y1 = screenY + (waterYs[k * (S + 1) + i + 1] + dropY) * ts;
-          // Continue the subpath when the previous segment was also drawn at
-          // this level, so a run of them joins instead of leaving a gap at
-          // each vertex.
-          if (prev !== i - 1) ctx.moveTo(x0, y0);
-          ctx.lineTo(x1, y1);
-          prev = i;
-          any = true;
-        }
-      }
-      if (any) {
-        ctx.globalAlpha = alphaMax * (level / L);
-        ctx.stroke();
+  /** Adds the wave lines just sampled into waterYs to `runs`, one flat list of
+   *  [x, y, slope, x, y, slope, ...] per alpha level, going by the per-segment
+   *  `levels`. */
+  function traceWaves(runs, levels, lines, S, screenX, screenY, ts) {
+    for (let k = 0; k < lines; k++) {
+      for (let i = 0; i < S; i++) {
+        const level = levels[k * S + i];
+        if (!level) continue;
+        const y0 = waterYs[k * (S + 1) + i], y1 = waterYs[k * (S + 1) + i + 1];
+        (runs[level] || (runs[level] = [])).push(screenX + (i / S) * ts, screenY + y0 * ts, (y1 - y0) * S);
       }
     }
+  }
+
+  /** Draws one layer of gathered wave lines, `dropY` px lower than gathered.
+   *  `contrast` is how many color steps `color` is away from the water's. */
+  function drawWaveRuns(ctx, m, runs, length, dropY, color, contrast, width, alphaMax) {
+    ctx.fillStyle = color;
+    runs.forEach((run, level) => {
+      const alpha = alphaMax * (level / WATER_WAVE_LEVELS);
+      if (alpha * contrast < WATER_WAVE_MIN_STEPS) return;
+      ctx.globalAlpha = alpha;
+      for (let i = 0; i < run.length; i += 3) {
+        // Slanted, not turned: the ends stay upright, so one segment meets the
+        // next without a gap.
+        ctx.setTransform(m.a, m.d * run[i + 2], 0, m.d, m.a * run[i] + m.e, m.d * (run[i + 1] + dropY) + m.f);
+        ctx.fillRect(0, -width / 2, length, width);
+      }
+    });
   }
 
   // --- Weather's push on the sea ---------------------------------------
@@ -3300,24 +2790,42 @@ window.UI = window.UI || {};
     return { t: waterClock, wind };
   }
 
-  /** Paints one ocean/coast tile: base fill plus wave lines. `fx` is the
-   *  frame's `{ t, wind }` from waterFrame, or null for a remembered
-   *  (fogged) tile, which shows the waves frozen and calm. */
-  function drawWaterTile(ctx, screenX, screenY, ts, terrainId, x, y, fx) {
-    const palette = waterPalette(terrainId);
-    ctx.fillStyle = palette.base;
+  function fillWater(ctx, screenX, screenY, ts, terrainId) {
+    ctx.fillStyle = waterPalette(terrainId).base;
     // One px of overscan right/bottom. Water has no sprite over its fill to
     // hide the antialiased edge a fractional device-pixel tile boundary
     // (devicePixelRatio 1.25 etc.) leaves, which otherwise shows as a
     // hairline between every water tile. Tiles draw left-to-right,
     // top-to-bottom, so the neighbor's own fill covers the overscan.
     ctx.fillRect(screenX, screenY, ts + 1, ts + 1);
-    if (ts < WATER_WAVE_MIN_TS) return;
+  }
 
+  /** Paints one ocean/coast tile: base fill plus wave lines. `fx` as for
+   *  addWaves. */
+  function drawWaterTile(ctx, screenX, screenY, ts, terrainId, x, y, fx) {
+    fillWater(ctx, screenX, screenY, ts, terrainId);
+    addWaves(screenX, screenY, ts, terrainId, x, y, fx);
+    flushWaves(ctx, ts);
+  }
+
+  /** What addWaves has gathered, per kind of water, moving and frozen apart:
+   *  { st, palette, wind, streaks, whites }, the last two as in traceWaves. */
+  const waveSets = new Map();
+
+  function waveSegments(ts) { return WATER_WAVE_SEGMENTS.find(([below]) => ts < below)[1]; }
+
+  /** Gathers one ocean/coast tile's wave lines for flushWaves. `fx` is the
+   *  frame's `{ t, wind }` from waterFrame, or null for a remembered (fogged)
+   *  tile, which shows the waves frozen and calm. */
+  function addWaves(screenX, screenY, ts, terrainId, x, y, fx) {
+    if (ts < WATER_WAVE_MIN_TS) return;
     const st = WATER_STYLES[terrainId] || WATER_STYLES.coast;
-    const N = st.lines, S = WATER_WAVE_SEGMENTS, L = WATER_WAVE_LEVELS;
+    const N = st.lines, S = waveSegments(ts), L = WATER_WAVE_LEVELS;
     const t = fx ? fx.t : 0;
     const wind = fx ? fx.wind : 0;
+    const setKey = fx ? terrainId : `${terrainId} frozen`;
+    let set = waveSets.get(setKey);
+    if (!set) waveSets.set(setKey, set = { st, palette: waterPalette(terrainId), wind, streaks: [], whites: [] });
     // What wind does to each knob. Swell height is kept well inside half a
     // line spacing (see the block comment above), so even the roughest sea
     // never leaves its tile or crosses a neighboring line.
@@ -3325,18 +2833,14 @@ window.UI = window.UI || {};
     const ampB = st.ampB * (1 + 3.5 * wind); // the fast short chop grows most
     const envThreshold = st.envThreshold - 0.24 * wind; // more of each line shows
     const whiteThreshold = st.whiteThreshold - 0.34 * wind; // far more breaking crests
-    const crestAlpha = st.crestAlpha * (1 + 0.5 * wind);
-    const shadeAlpha = st.shadeAlpha * (1 + 0.5 * wind);
-    const whiteAlpha = Math.min(0.85, st.whiteAlpha * (1 + 0.4 * wind));
-    const widthMul = 1 + 0.7 * wind;
 
     for (let k = 0; k < N; k++) {
       const R = y * N + k; // global line index -- what makes phases world-space
-      const pA = riverHash(R, 0, 101) * TAU;
-      const pB = riverHash(R, 0, 102) * TAU;
-      const pE = riverHash(R, 0, 103) * TAU;
-      const pE2 = riverHash(R, 0, 105) * TAU;
-      const rate = 0.75 + riverHash(R, 0, 104) * 0.5; // per-line speed, so rows never move in lockstep
+      const pA = lineHash(R, 101) * TAU;
+      const pB = lineHash(R, 102) * TAU;
+      const pE = lineHash(R, 103) * TAU;
+      const pE2 = lineHash(R, 105) * TAU;
+      const rate = 0.75 + lineHash(R, 104) * 0.5; // per-line speed, so rows never move in lockstep
       const yBase = (k + 0.5) / N;
       for (let i = 0; i <= S; i++) {
         const wx = x + i / S;
@@ -3358,16 +2862,23 @@ window.UI = window.UI || {};
       }
     }
 
-    const prevAlpha = ctx.globalAlpha;
-    ctx.lineCap = "butt";
-    ctx.lineJoin = "round";
-    strokeWaveLayer(ctx, screenX, screenY, ts, N, waterLevels, palette.shade,
-      Math.max(1, ts * st.shadeWidth * widthMul), shadeAlpha * prevAlpha, st.shadeDrop);
-    strokeWaveLayer(ctx, screenX, screenY, ts, N, waterLevels, palette.crest,
-      Math.max(0.75, ts * st.crestWidth * widthMul), crestAlpha * prevAlpha, 0);
-    strokeWaveLayer(ctx, screenX, screenY, ts, N, waterWhiteLevels, palette.white,
-      Math.max(1, ts * st.whiteWidth * widthMul), whiteAlpha * prevAlpha, 0);
-    ctx.globalAlpha = prevAlpha;
+    traceWaves(set.streaks, waterLevels, N, S, screenX, screenY, ts);
+    traceWaves(set.whites, waterWhiteLevels, N, S, screenX, screenY, ts);
+  }
+
+  /** Draws the wave lines gathered since the last call. */
+  function flushWaves(ctx, ts) {
+    ctx.save();
+    const base = ctx.globalAlpha, m = ctx.getTransform(), length = ts / waveSegments(ts);
+    for (const { st, palette, wind, streaks, whites } of waveSets.values()) {
+      const widthMul = 1 + 0.7 * wind, alphaMul = base * (1 + 0.5 * wind);
+      // The shade is the crest line again, darker and just under it.
+      drawWaveRuns(ctx, m, streaks, length, st.shadeDrop * ts, palette.shade, palette.shadeContrast, Math.max(1, ts * st.shadeWidth * widthMul), st.shadeAlpha * alphaMul);
+      drawWaveRuns(ctx, m, streaks, length, 0, palette.crest, palette.crestContrast, Math.max(0.75, ts * st.crestWidth * widthMul), st.crestAlpha * alphaMul);
+      drawWaveRuns(ctx, m, whites, length, 0, palette.white, palette.whiteContrast, Math.max(1, ts * st.whiteWidth * widthMul), Math.min(0.85, st.whiteAlpha * (1 + 0.4 * wind)) * base);
+    }
+    waveSets.clear();
+    ctx.restore();
   }
 
   // --- Shoreline overlay: same layer/rotate-at-draw-time technique as
@@ -3961,67 +3472,32 @@ window.UI = window.UI || {};
    * terrain/road/river/resource/ruin plus a dimmed city/structure marker if
    * one was there when last observed. Never draws units (those are never
    * snapshotted -- unit positions/movement only ever render when currently
-   * visible). Finished with a dark scrim so it reads as visibly "remembered,
-   * possibly stale" rather than currently seen.
+   * visible). mapstyle.js's fog layer then dims it, so it reads as visibly
+   * "remembered, possibly stale" rather than currently seen.
    */
-  function drawRememberedTile(ctx, screenX, screenY, ts, snapshot, roadConn, shoreConn, blendCandidates, isWaterAt, x, y, showGrid, deferredIcons, mapSeed) {
+  function drawRememberedTile(ctx, screenX, screenY, ts, snapshot, roadConn, x, y, showGrid, deferredIcons, mapSeed) {
     if (!snapshot) {
       // Explored should always have a matching memory entry, but fall back
       // to plain fog rather than throw if the two ever disagree.
-      ctx.fillStyle = "#1a1a1a";
+      ctx.fillStyle = window.GameConfig.view.mapStyle.fog.color;
       ctx.fillRect(screenX, screenY, ts, ts);
       return;
     }
 
-    // Flat backing fill under the sprite, same seam-hiding reasoning as the
-    // live render() terrain block above.
-    if (window.GameData.TERRAIN[snapshot.terrain].isWater) {
-      // No `now`: a remembered tile shows the waves frozen, same
-      // live-tiles-only motion rule as the river above.
-      drawWaterTile(ctx, screenX, screenY, ts, snapshot.terrain, x, y, null);
-    } else {
-      ctx.fillStyle = window.GameData.TERRAIN[snapshot.terrain].color;
-      ctx.fillRect(screenX, screenY, ts, ts);
-      const terrainSprite = window.UI.sprites.pick(terrainSpriteKey(snapshot, x, y, mapSeed), snapshot);
-      if (terrainSprite) {
-        if (isTallTerrainSprite(terrainSprite.manifest)) {
-          // Deferred + dimmed inline, same reasoning as the resource/ruin
-          // icons just below: deferring avoids the clipping problem, but
-          // skips the post-return dimming scrim, so the "stale memory" dim
-          // is applied by hand inside the closure instead.
-          const img = terrainSprite.image;
-          deferredIcons.push(() => {
-            const prevAlpha = ctx.globalAlpha;
-            ctx.globalAlpha = prevAlpha * 0.6;
-            drawTallTerrainSprite(ctx, img, screenX, screenY, ts);
-            ctx.globalAlpha = prevAlpha;
-          });
-        } else {
-          const f = window.UI.sprites.currentFrame(terrainSprite.manifest, "idle", snapshot);
-          ctx.drawImage(terrainSprite.image, f.sx, f.sy, f.sw, f.sh, screenX, screenY, ts, ts);
-        }
-      }
+    // Deferred + dimmed inline, same reasoning as the resource/ruin icons just
+    // below: deferring avoids the clipping problem, but skips the fog layer's
+    // dimming, so the "stale memory" dim is applied by hand inside the closure
+    // instead.
+    const peak = tallPeakImage(snapshot, x, y, mapSeed);
+    if (peak) {
+      castTallTerrainShadow(peak, screenX, screenY, ts);
+      deferredIcons.push(() => {
+        const prevAlpha = ctx.globalAlpha;
+        ctx.globalAlpha = prevAlpha * 0.6;
+        drawTallTerrainSprite(ctx, peak, screenX, screenY, ts);
+        ctx.globalAlpha = prevAlpha;
+      });
     }
-
-    // Shoreline drawn right after terrain, same reasoning/placement as the
-    // live render loop. shoreConn is null for a non-water tile (see the
-    // caller) -- drawShoreOverlay would just no-op on an all-false conn
-    // object anyway, but skipping the call entirely avoids the two sprite
-    // lookups for the overwhelming majority of remembered tiles that
-    // aren't water at all.
-    if (shoreConn) drawShoreOverlay(ctx, screenX, screenY, ts, shoreConn);
-
-    // General terrain blend fringe, same placement/reasoning as the live
-    // render loop.
-    if (blendCandidates) drawTerrainBlend(ctx, blendCandidates, screenX, screenY, ts, snapshot);
-
-    // River drawn UNDER road, same reasoning as the live render loop. No
-    // `now`: a remembered tile shows the river's shape but not its motion,
-    // the same live-tiles-only rule ground clutter and the chest sparkle
-    // follow. The curve itself is a pure function of tile coordinates, so it
-    // lines up exactly with a live neighbor across the fog boundary.
-    drawRiverOverlay(ctx, screenX, screenY, ts, snapshot.hasRiver, x, y,
-      isWaterAt, null, snapshot.riverFlowTo);
 
     if (snapshot.hasRoad) {
       drawRoadOverlay(ctx, screenX, screenY, ts, roadConn || {});
@@ -4030,12 +3506,10 @@ window.UI = window.UI || {};
     // Resource/ruin draws are deferred to the same post-grid flush pass as
     // the live tile loop (see render()'s deferredIcons), for the same
     // clipping reason -- an oversized icon here would otherwise get painted
-    // over by the next tile's terrain fill. Remembered tiles get their own
-    // dimming scrim drawn AFTER this function returns (see the bottom of
-    // this function), which would normally darken the icon too since it was
-    // drawn before the scrim -- deferring the icon draw would skip that, so
-    // dim it directly via globalAlpha instead to keep the same "this is a
-    // stale memory, not live" look.
+    // over by the next tile's terrain fill. That pass runs after the fog
+    // layer that dims remembered ground, so the icon would come out at full
+    // strength -- dim it directly via globalAlpha instead, to keep the same
+    // "this is a stale memory, not live" look.
     if (snapshot.resource) {
       const resSprite = window.UI.sprites.pick(`enhancement/resource_${snapshot.resource}`, snapshot);
       if (resSprite) {
@@ -4127,12 +3601,10 @@ window.UI = window.UI || {};
       ctx.fillRect(screenX + pad, screenY + pad, ts - pad * 2, ts - pad * 2);
     }
 
-    // Dimming scrim + subdued grid line -- visually distinct from a tile
-    // currently in vision (which gets full brightness and a lighter grid line).
-    // Grid line itself is toggleable via the Interface menu, same as the
-    // live-tile grid line.
-    ctx.fillStyle = "rgba(10,12,16,0.55)";
-    ctx.fillRect(screenX, screenY, ts, ts);
+    // The dimming that marks this tile as remembered rather than in view is
+    // part of mapstyle.js's fog layer, drawn over the whole grid afterwards
+    // so it can fade across the edge of sight instead of stopping at a square.
+    // Grid line is toggleable via the Interface menu, same as the live one.
     if (showGrid) {
       ctx.strokeStyle = "rgba(0,0,0,0.3)";
       ctx.lineWidth = 1;
@@ -4196,21 +3668,9 @@ window.UI = window.UI || {};
     };
   }
 
-  /** Draws a standalone river swatch for the Knowledge Base's River entry,
-   *  which used to preview `river/cardinal` as a flat PNG. There is no PNG
-   *  any more, and pointing the encyclopedia at a retired asset would show
-   *  the player a straight blue bar next to text describing a river -- so it
-   *  runs the real draw path instead, and stays correct for free whenever
-   *  the band styling changes. An east-west through-river: it spans the
-   *  swatch edge to edge the way the old art did, while showing the gentle
-   *  bow the jittered waypoint now gives even a "straight" tile. */
-  function drawRiverPreview(ctx, size) {
-    drawRiverOverlay(ctx, 0, 0, size, { e: true, w: true }, 0, 0, null, null, "e");
-  }
-
   window.UI.render = {
     render, screenToTile, isTileOnScreen, tileCenterOnMap, fullVisibilitySet, getVisualPos,
-    drawRiverPreview, drawWaterTile,
+    drawWaterTile,
     get TILE_SIZE() { return TILE_SIZE; },
     MIN_ZOOM, MAX_ZOOM,
   };

@@ -170,6 +170,9 @@
      *  hint at first twilight and full strength at midnight. */
     darkness: 0,
     unitLightsAlpha: 0,
+    /** Length and strength of cast shadows, eased -- read by shadows.js. */
+    shadowReach: 0,
+    shadowStrength: 0,
     /** When the current turn began, in performance.now() ms. Seeded far in
      *  the past so a freshly loaded game appears already settled rather than
      *  replaying the whole dusk ripple on load. */
@@ -188,7 +191,7 @@
 
   function slotConfig(slot) {
     const c = cfg();
-    return c.slots[slot] || { tint: "#000000", alpha: 0, unitLights: false };
+    return c.slots[slot] || { tint: "#000000", alpha: 0, unitLights: false, shadow: [0, 0] };
   }
 
   // Fixed reference, not the live max of the slot table -- see config's
@@ -289,6 +292,9 @@
     const fromLights = from.unitLights ? 1 : 0;
     const toLights = to.unitLights ? 1 : 0;
     state.unitLightsAlpha = fromLights + (toLights - fromLights) * t;
+
+    state.shadowReach = from.shadow[0] + (to.shadow[0] - from.shadow[0]) * t;
+    state.shadowStrength = from.shadow[1] + (to.shadow[1] - from.shadow[1]) * t;
   }
 
   /** The phase a given slot belongs to, without needing a turn number. */
@@ -666,12 +672,15 @@
    * inside this file rather than requiring a signature change at the call
    * site, which sits in the middle of render.js's per-tile loop where other
    * work is in flight.
+   *
+   * `trace(path, x, y, size)`, if given, adds the water's outline to the path:
+   * a river is a ribbon, and lighting the whole tile shows as a pale square.
    */
-  function addMoonlitSurface(screenX, screenY, ts, kind) {
+  function addMoonlitSurface(screenX, screenY, ts, kind, trace) {
     if (!isActive() || moonAlpha() <= 0.01) return;
     const s = (cfg().moonlight.surfaces || {})[kind];
     if (!s) return;
-    moonSurfaces.push({ x: screenX, y: screenY, w: ts, h: ts, kind });
+    moonSurfaces.push({ x: screenX, y: screenY, w: ts, h: ts, kind, trace });
   }
 
   /**
@@ -721,7 +730,8 @@
         g = { kind: s.kind, path: new Path2D(), mul: 1 + amt * wave };
         groups.set(key, g);
       }
-      g.path.rect(s.x * scale, s.y * scale, s.w * scale + 1, s.h * scale + 1);
+      if (s.trace) s.trace(g.path, s.x * scale, s.y * scale, s.w * scale);
+      else g.path.rect(s.x * scale, s.y * scale, s.w * scale + 1, s.h * scale + 1);
     }
     return groups;
   }
@@ -1092,7 +1102,7 @@
    * exactly what repeated destination-out passes produced before -- so this
    * is a pure speedup, not a change in appearance.
    */
-  function buildLightMask(w, h, scale, maxCut, now) {
+  function buildLightMask(w, h, scale, maxCut, now, strokeBorders) {
     if (!lightMask) { lightMask = document.createElement("canvas"); lightMaskCtx = lightMask.getContext("2d"); }
     if (lightMask.width !== w || lightMask.height !== h) { lightMask.width = w; lightMask.height = h; }
     const m = lightMaskCtx;
@@ -1100,7 +1110,17 @@
     m.globalCompositeOperation = "source-over";
     m.globalAlpha = 1;
     m.clearRect(0, 0, w, h);
-    if (!lights.length) return null;
+    if (!lights.length && !strokeBorders) return null;
+    // Kingdom borders shine through the night like lamps do, or the blue wash
+    // takes their colour and with it any way to tell whose they are. Steady:
+    // no flicker, unlike the lamps below.
+    if (strokeBorders) {
+      m.save();
+      m.scale(scale, scale);
+      m.strokeStyle = "#fff";
+      strokeBorders(m);
+      m.restore();
+    }
     const stamp = getCutoutStamp();
     for (const L of lights) {
       const r = L.r * scale * flickerMul(L, now);
@@ -1288,7 +1308,8 @@
       // hole punched through to the daytime map, which breaks the illusion
       // harder than being slightly too dark ever would.
       const maxCut = c.lights.maxCutout != null ? c.lights.maxCutout : 1;
-      const mask = buildLightMask(sw, sh, scale, maxCut, now);
+      const mask = buildLightMask(sw, sh, scale, maxCut, now,
+        viewState.showInfluence ? (m) => window.UI.mapstyle.strokeNightBorders(m, offsetX, offsetY, ts) : null);
 
       // Computed once and reused by both the darkness-cutout pass below and
       // the glow pass further down -- they used to each call

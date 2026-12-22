@@ -83,6 +83,13 @@
  *                          canReachByLand. Unset for every other unit -- a plain
  *                          `flying` unit with no restriction behaves exactly
  *                          as before.
+ *   attackFx        what its attacks look like: names from battle-fx.js's
+ *                          ATTACK_FX, one picked at random per attack.
+ *                          Unset: DEFAULT_ATTACK_FX. `attackFxFar` is for a
+ *                          hand-to-hand unit given reach (e.g. Boomerang).
+ *   deathFx         how it goes down: a name from battle-fx.js's DEATH_FX.
+ *                          Unset: "fall".
+ *   castsShadow     false  purely cosmetic: something made of light
  *   biggerPct       0-1   purely cosmetic render-size boost -- no gameplay
  *                          effect at all (occupies one tile like any other
  *                          unit, hitbox/selection unchanged). The unit's
@@ -192,7 +199,7 @@ window.GameData = window.GameData || {};
 window.GameData.UNITS = {
   // --- Shared infrastructure (non-combat) ---
   pioneer: {
-    id: "pioneer", label: "Pioneer", symbol: "⌂", category: "civilian",
+    id: "pioneer", attackFx: ["punch"], label: "Pioneer", symbol: "⌂", category: "civilian",
     attack: 0, defense: 2, movement: 2, visionRadius: 3,
     canFoundCity: true, canBuildRoad: true, canImprove: true, canProspect: true,
     // No minBuildTurns (removed 2026-08-21): build time is table-driven now
@@ -206,10 +213,10 @@ window.GameData.UNITS = {
   scout: {
     id: "scout", label: "Tracker", symbol: "⊙", category: "civilian",
     attack: 1, defense: 1, movement: 2, visionRadius: 3, range: 2, biggerPct: .1,
-    canExplore: true, canProspect: true, canBuildRoad: true, attackChars: ["➵", "➳"],
+    canExplore: true, canProspect: true, canBuildRoad: true, attackFx: ["arrow"],
   },
   galley: {
-    id: "galley", noItems: true, label: "Galley", symbol: "⛵", category: "military",
+    id: "galley", attackFx: ["volley"], deathFx: "sink", noItems: true, label: "Galley", symbol: "⛵", category: "military",
     attack: 1, defense: 2, movement: 4, visionRadius: 4, range: 1,
     isNaval: true, canCarryUnit: true, biggerPct: .5,
     // A ship, not a person -- see unit-names.js's UNIT_TYPE_PROPER_NAMES doc.
@@ -223,50 +230,44 @@ window.GameData.UNITS = {
   // --- HUMAN full roster (see tech_tree_design.md) ---
   spearguard: {
     id: "spearguard", label: "Spearguard", symbol: "⚔", category: "military", raceOnly: "human",
-    attack: 3, defense: 4, movement: 2, visionRadius: 2, attackChars: ["𐃆"],
+    attack: 3, defense: 4, movement: 2, visionRadius: 2, attackFx: ["thrust"],
     coinCost: 15,
   },
   cavalry: {
     id: "cavalry", label: "Cavalry", symbol: "♞", category: "military", raceOnly: "human",
     attack: 5, defense: 4, movement: 3, visionRadius: 3, firstStrikePct: 0.05,
-    coinCost: 22, biggerPct: .2,  attackChars: ["⚔", "🗡"],
+    coinCost: 22, biggerPct: .2,  attackFx: ["blade"],
   },
   knight: {
     id: "knight", label: "Knight", symbol: "♞", category: "military", raceOnly: "human",
     attack: 7, defense: 7, movement: 3, visionRadius: 3, // replaces Cavalry via the Knighthood tech
-    coinCost: 32, firstStrikePct: 0.1, biggerPct: .25, attackChars: ["⚔", "🗡"],
+    coinCost: 32, firstStrikePct: 0.1, biggerPct: .25, attackFx: ["blade"],
   },
   paladin: {
     id: "paladin", label: "Paladin", symbol: "♞", category: "military", raceOnly: "human",
     attack: 9, defense: 8, movement: 3, visionRadius: 4, firstStrikePct: 0.2, doubleStrikePct: 0.1, // replaces Knight via the Chivalric Order tech
-    coinCost: 42, biggerPct: .4, attackChars: ["⚔", "🗡", "🛡"], rare: true,
+    coinCost: 42, biggerPct: .4, attackFx: ["holyblade"], rare: true,
   },
   archer: {
     id: "archer", label: "Archer", symbol: "⌖", category: "military", raceOnly: "human",
-    attack: 3, defense: 3, movement: 2, visionRadius: 3, range: 2, attackChars: ["➵", "➳"], 
+    attack: 3, defense: 3, movement: 2, visionRadius: 3, range: 2, attackFx: ["arrow"],
     coinCost: 20, firstStrikePct: 0.01, 
   },
   longbowman: {
     id: "longbowman", label: "Longbowman", symbol: "⌖", category: "military", raceOnly: "human", range: 3, 
     attack: 4, defense: 4, movement: 2, visionRadius: 4,  // replaces Archer via the Longbow tech
-    coinCost: 30, attackChars: ["➵", "➳"], firstStrikePct: 0.02,
+    coinCost: 30, attackFx: ["arrow"], firstStrikePct: 0.02,
   },
   catapult: {
     id: "catapult", noItems: true, label: "Catapult", symbol: "⚙", category: "military", raceOnly: "human", range: 2,
-    attack: 7, defense: 3, movement: 1, visionRadius: 2, siegePct: 1.25, siegeAtRange: true, attackChars: ["🪨"],
+    attack: 7, defense: 3, movement: 1, visionRadius: 2, siegePct: 1.25, siegeAtRange: true, attackFx: ["stone"], deathFx: "crumble",
     coinCost: 28, biggerPct: .5,
-    // impactSmoke: a burst of dust/debris drawn on the TARGET's tile once
-    // the lobbed stone lands -- see overlays.js's activeImpactSmoke/
-    // drawImpactSmokeAt. Generic per-unit data flag (same convention as
-    // muzzleSmoke, attackChars) rather than a hardcoded typeId check.
-    impactSmoke: true,
     nameSpecial: true, // a machine, not a person -- see unit-names.js
   },
   trebuchet: {
     id: "trebuchet", noItems: true, label: "Trebuchet", symbol: "⚙", category: "military", raceOnly: "human", range: 3,
     attack: 8, defense: 4, movement: 1, visionRadius: 2, siegePct: 1.5, siegeAtRange: true, // replaces Catapult
-    coinCost: 40, attackChars: ["🪨", "☄"], biggerPct: .6,
-    impactSmoke: true, // see catapult's own comment on this flag
+    coinCost: 40, attackFx: ["stone", "firestone"], deathFx: "crumble", biggerPct: .6,
     nameSpecial: true, // a machine, not a person -- see unit-names.js
   },
   wizard: {
@@ -279,7 +280,7 @@ window.GameData.UNITS = {
     // * 0.6^owned`) is entirely stat-independent by design.
     id: "wizard", label: "Wizard", symbol: "🧙‍♂️", category: "military", raceOnly: "human",
     attack: 2, defense: 2, movement: 2, visionRadius: 3, range: 2, burnChancePct: 0.1, frozenChancePct: 0.1,
-    coinCost: 35, attackChars: ["⚡", "❄️", "🔥", "✨"], biggerPct: .1,
+    coinCost: 35, attackFx: ["fire", "ice", "lightning", "arcane"], biggerPct: .1,
   },
   // Skyship (2026-09-18, user-directed): replaces the Galley via "Sail the
   // Skies" (prereqs Flight + Make Way), same replace_unit shape as
@@ -306,7 +307,7 @@ window.GameData.UNITS = {
     attack: 3, defense: 3, movement: 4, visionRadius: 4,
     isNaval: true, canCarryUnit: true, flying: true, biggerPct: .5,
     siegePct: 1.5, burnChancePct: 0.5,
-    coinCost: 40, attackChars: ["💣", "🔥", "🛢️"], muzzleSmoke: true, impactSmoke: true,
+    coinCost: 40, attackFx: ["bomb", "barrel"], deathFx: "crash",
     // A ship, not a person -- see unit-names.js's UNIT_TYPE_PROPER_NAMES doc.
     nameSpecial: true,
     // Opts out of Boomerang's civ-wide Ranged-2 floor, same reasoning as
@@ -318,12 +319,12 @@ window.GameData.UNITS = {
   ranger: {
     id: "ranger", label: "Ranger", symbol: "⌖", category: "military", raceOnly: "elf",
     attack: 4, defense: 2, movement: 2, visionRadius: 4, range: 2, firstStrikePct: 0.05,
-    coinCost: 15, attackChars: ["➵", "➳"], doubleStrikePct: 0.1,
+    coinCost: 15, attackFx: ["arrow"], doubleStrikePct: 0.1,
   },
   blade_dancer: {
     id: "blade_dancer", label: "Blade Dancer", symbol: "⚔", category: "military", raceOnly: "elf",
     attack: 5, defense: 3, movement: 2, visionRadius: 3, firstStrikePct: 0.1,
-    coinCost: 16, attackChars: ["🗡", "⚔"], doubleStrikePct: 0.15,
+    coinCost: 16, attackFx: ["blade"], doubleStrikePct: 0.15,
   },
   // Utility/caster unit, deliberately unremarkable in raw stats (same
   // convention as Human's Wizard, which this mirrors exactly -- its real
@@ -340,7 +341,7 @@ window.GameData.UNITS = {
     // Dwarf's own Dwarven Mining bypass for Mine Vein), so this flag being
     // false doesn't mean a Halfellow unit can't gather.
     canProspect: true,
-    coinCost: 30, attackChars: ["🍃", "✨", "🌙"],
+    coinCost: 30, attackFx: ["leaves"],
   },
   // Druid-summoned only (see elf_air_beneath_eyes_above/ai.js's
   // startDruidSummon) -- `cityBuildable: false` strips it back out of every
@@ -352,7 +353,7 @@ window.GameData.UNITS = {
   raptor: {
     id: "raptor", label: "Raptor", symbol: "◈", category: "military", raceOnly: "elf",
     attack: 0, defense: 1, movement: 5, visionRadius: 7, flying: true, firstStrikePct: 0.02,
-    coinCost: 20, attackChars: ["彡"], biggerPct: -0.1, rare: true,
+    coinCost: 20, attackFx: ["claw"], biggerPct: -0.1, rare: true,
     // noUpkeep: a Druid-summoned support unit, not a standing-army one --
     // see techs.js's unitUpkeep.
     cityBuildable: false, noUpkeep: true, nameSpecial: true, // a beast, not a person -- see unit-names.js
@@ -365,7 +366,7 @@ window.GameData.UNITS = {
   shadowsteed: {
     id: "shadowsteed", label: "Shadowsteed", symbol: "♞", category: "military", raceOnly: "elf",
     attack: 1, defense: 2, movement: 6, visionRadius: 4, flying: true, canCarryUnit: true, firstStrikePct: 0.05,
-    coinCost: 40, attackChars: ["ʊ"], biggerPct: 0.2, rare: true,
+    coinCost: 40, attackFx: ["kick"], biggerPct: 0.2, rare: true,
     // noUpkeep: a Druid-summoned support unit, not a standing-army one --
     // see techs.js's unitUpkeep.
     // neverExplores: excluded from the generic curiosity-driven explore
@@ -383,7 +384,7 @@ window.GameData.UNITS = {
   awakened_oak: {
     id: "awakened_oak", noItems: true, label: "Awakened Oak", symbol: "♣", category: "military", raceOnly: "elf",
     attack: 10, defense: 9, movement: 2, visionRadius: 3, siegePct: 1.5,
-    coinCost: 65, biggerPct: 1.0, attackChars: ["🌳", "🌿", "🫚"],
+    coinCost: 65, biggerPct: 1.0, attackFx: ["branch"],
     rare: true, neverExplores: true,
     nameSpecial: true, // a living tree, not a person -- see unit-names.js
   },
@@ -396,12 +397,12 @@ window.GameData.UNITS = {
   dire_bear: {
     id: "dire_bear", label: "Dire Bear", symbol: "🐻", category: "military", raceOnly: "elf",
     attack: 9, defense: 9, movement: 2, visionRadius: 2, siegePct: 0.3,
-    attackChars: ["𓆩", "彡"], biggerPct: .6, doubleStrikePct: 0.1,
+    attackFx: ["claw", "bite"], biggerPct: .6, doubleStrikePct: 0.1,
     cityBuildable: false,
   },
 
   skeleton: {
-    id: "skeleton", label: "Skeleton", symbol: "⚔", category: "military",
+    id: "skeleton", deathFx: "crumble", label: "Skeleton", symbol: "⚔", category: "military",
     attack: 6, defense: 7, movement: 2, visionRadius: 3, raceOnly: "undead",
     coinCost: 15,
   },
@@ -415,17 +416,17 @@ window.GameData.UNITS = {
     // ai.js/sidebar.js/knowledgebase.js) reads it generically off unit
     // data, so removing it here is the single, complete fix -- no other
     // code references "wanderer" by name for this.
-    coinCost: 15, attackChars: ["🥄", "🪃", "🔪", "🗡", "🎣"],
+    coinCost: 15, attackFx: ["spoon", "boomerang", "dagger"],
   },
   pony_patrol: {
-    id: "pony_patrol", label: "Pony Patrol", symbol: "♞", category: "military", raceOnly: "halfellow",
+    id: "pony_patrol", attackFx: ["thrust"], label: "Pony Patrol", symbol: "♞", category: "military", raceOnly: "halfellow",
     attack: 4, defense: 5, movement: 3, visionRadius: 3, firstStrikePct: 0.02,
     coinCost: 20, biggerPct: .2
   },
   militia: {
     id: "militia", label: "Militia", symbol: "⚔", category: "military", raceOnly: "halfellow",
     attack: 6, defense: 6, movement: 2, visionRadius: 4, siegePct: .3,
-    coinCost: 22, attackChars: ["🔪", "🔱"], biggerPct: -.2, rare: true, nameSpecial: true,
+    coinCost: 22, attackFx: ["dagger", "thrust"], biggerPct: -.2, rare: true, nameSpecial: true,
   },
   // Deliberately unremarkable combat stats, same "the real value is the
   // kit, not front-line stats" philosophy as Human's Wizard -- see
@@ -436,7 +437,7 @@ window.GameData.UNITS = {
   trouble_maker: {
     id: "trouble_maker", label: "Trouble Maker", symbol: "?", category: "military", raceOnly: "halfellow",
     attack: 2, defense: 3, movement: 3, visionRadius: 3, range: 2,
-    coinCost: 32, attackChars: ["🪤", "🔓"], doubleStrikePct: 0.1,
+    coinCost: 32, attackFx: ["pebble"], doubleStrikePct: 0.1,
   },
   // "Set the Trap" (Halfellow mystic L5): a Trouble Maker plants one of
   // these into an unoccupied tile within its own range (see ai.js's
@@ -460,12 +461,12 @@ window.GameData.UNITS = {
   // civ-wide at the current Trouble Maker count (both flavors share one
   // pool, ai.js's trapCapReached), never built freely.
   trap_frost: {
-    id: "trap_frost", noItems: true, label: "Frost Trap", symbol: "🪤", category: "military", raceOnly: "halfellow",
+    id: "trap_frost", deathFx: "crumble", noItems: true, label: "Frost Trap", symbol: "🪤", category: "military", raceOnly: "halfellow",
     attack: 0, defense: 0, movement: 0, visionRadius: 1,
     coinCost: 20, cityBuildable: false, noUpkeep: true, nameSpecial: true, // an object, not a person
   },
   trap_fire: {
-    id: "trap_fire", noItems: true, label: "Fire Trap", symbol: "🪤", category: "military", raceOnly: "halfellow",
+    id: "trap_fire", deathFx: "crumble", noItems: true, label: "Fire Trap", symbol: "🪤", category: "military", raceOnly: "halfellow",
     attack: 0, defense: 0, movement: 0, visionRadius: 1,
     coinCost: 20, cityBuildable: false, noUpkeep: true, nameSpecial: true, // an object, not a person
   },
@@ -481,7 +482,7 @@ window.GameData.UNITS = {
   // matches its own aura radius (see turns.js's beginCivTurn) so the light it
   // casts also reveals fog of war that far.
   great_bonfire: {
-    id: "great_bonfire", noItems: true, label: "The Great Bonfire", symbol: "🔥", category: "military", raceOnly: "halfellow",
+    id: "great_bonfire", deathFx: "crumble", noItems: true, label: "The Great Bonfire", symbol: "🔥", category: "military", raceOnly: "halfellow",
     attack: 0, defense: 0, movement: 0, visionRadius: 8, biggerPct: .5,
     coinCost: 0, cityBuildable: false, noUpkeep: true, nameSpecial: true, // an object, not a person
   },
@@ -499,7 +500,7 @@ window.GameData.UNITS = {
   mycomancer: {
     id: "mycomancer", label: "Mycomancer", symbol: "🍄", category: "military", raceOnly: "halfellow",
     attack: 1, defense: 3, movement: 1, visionRadius: 2, poisonChancePct: 0.25, biggerPct: -.2,
-    coinCost: 15, attackChars: ["🍄", "👊"],
+    coinCost: 15, attackFx: ["spores", "punch"],
   },
   // Summoned by a Mycomancer's full-turn "Create Mushroom" action (see
   // ai.js's startMycomancerCreateMushroom), never built by a city, free
@@ -510,7 +511,7 @@ window.GameData.UNITS = {
   // turns.js's beginCivTurn) same convention as Great Bonfire's own
   // visionRadius-matches-aura intent.
   mushroom: {
-    id: "mushroom", noItems: true, label: "Mushroom", symbol: "🍄", category: "military", raceOnly: "halfellow",
+    id: "mushroom", deathFx: "crumble", noItems: true, label: "Mushroom", symbol: "🍄", category: "military", raceOnly: "halfellow",
     attack: 0, defense: 0, movement: 0, visionRadius: 1, biggerPct: -.3,
     coinCost: 0, cityBuildable: false, noUpkeep: true, nameSpecial: true, // an object, not a person
   },
@@ -518,24 +519,18 @@ window.GameData.UNITS = {
   // --- DWARF full roster (redesigned tree, no stubs -- see techs.js) ---
   foehammer: {
     id: "foehammer", label: "FoeHammer", symbol: "⚔", category: "military", raceOnly: "dwarf",
-    attack: 4, defense: 3, movement: 2, visionRadius: 2, attackChars: ["⛏", "🔨"],
+    attack: 4, defense: 3, movement: 2, visionRadius: 2, attackFx: ["hammer"],
     coinCost: 15,
   },
   troubadour: {
     id: "troubadour", label: "Metal Singer", symbol: "♪", category: "military", raceOnly: "dwarf",
     attack: 3, defense: 3, movement: 2, visionRadius: 3, range: 2,
-    coinCost: 20, attackChars: ["🎸", "🤘", "🎶", "🎵", "🥁"],
+    coinCost: 20, attackFx: ["music"],
   },
   musketeer: {
     id: "musketeer", label: "Musketeer", symbol: "⌐", category: "military", raceOnly: "dwarf",
     attack: 3, defense: 3, movement: 2, visionRadius: 3, range: 2,
-    coinCost: 22, attackChars: ["💥", "●"],
-    // muzzleSmoke: a directional puff-of-smoke overlay drawn at the
-    // attacker's own tile, biased toward its target -- see overlays.js's
-    // updateMuzzleSmoke/drawMuzzleSmokeAt. Generic per-unit data flag (same
-    // convention as attackChars) rather than a hardcoded typeId check, so
-    // any future gunpowder/cannon unit just needs this flag, no new code.
-    muzzleSmoke: true,
+    coinCost: 22, attackFx: ["bullet"],
   },
   // Pinnacle unit -- a slow, near-indestructible city-crusher rather than a
   // fast/flying flagship. 2026-07-15 redesign (replacing an earlier
@@ -556,8 +551,8 @@ window.GameData.UNITS = {
     // attacker, so Resilient Spirit/Unyielding's death-save shouldn't fire
     // on a hit against a full-health Titan.
     attack: 10, defense: 18, movement: 2, visionRadius: 2, siegePct: 2.5,
-    coinCost: 60, biggerPct: 1.2, attackChars: ["🪨", "💥", "👊"],
-    veryRare: true, neverExplores: true, siegeTarget: true, impactSmoke: true,
+    coinCost: 60, biggerPct: 1.2, attackFx: ["slam"], deathFx: "crumble",
+    veryRare: true, neverExplores: true, siegeTarget: true,
     nameSpecial: true, // a construct, not a person -- see unit-names.js
   },
   // dwarf_bombardment: a squat, mortar-shaped bombard (think Mons Meg/Tsar
@@ -574,8 +569,8 @@ window.GameData.UNITS = {
   bombard: {
     id: "bombard", noItems: true, label: "Bombard", symbol: "⛰", category: "military", raceOnly: "dwarf", range: 3,
     attack: 8, defense: 4, movement: 2, visionRadius: 3, siegePct: 1.25, siegeAtRange: true,
-    attackChars: ["⚫️", "💥"], biggerPct: .6, burnChancePct: 0.5,
-    neverExplores: true, muzzleSmoke: true,
+    attackFx: ["cannonball"], deathFx: "crumble", biggerPct: .6, burnChancePct: 0.5,
+    neverExplores: true,
     nameSpecial: true, // a machine, not a person -- see unit-names.js
   },
 
@@ -592,13 +587,13 @@ window.GameData.UNITS = {
   goblin_miscreant: {
     id: "goblin_miscreant", label: "Goblin Miscreant", symbol: "◇", category: "military", raceOnly: "orc",
     attack: 2, defense: 0, movement: 2, visionRadius: 2,
-    coinCost: 8, attackChars: ["🔪", "💣", "🗡", "🧨"], biggerPct: -0.2, doubleStrikePct: 0.2,
+    coinCost: 8, attackFx: ["dagger", "bomb"], biggerPct: -0.2, doubleStrikePct: 0.2,
     cheap: true,
   },
   raider: {
     id: "raider", label: "Raider", symbol: "⚔", category: "military", raceOnly: "orc",
     attack: 4, defense: 2, movement: 2, visionRadius: 2,
-    coinCost: 15, attackChars: ["🪓", "🔪", "𓌜"],
+    coinCost: 15, attackFx: ["axe"],
   },
   // A beast, not a real fighter -- its value is the "hunt" AI behavior
   // (see ai.js's maybeDireWolfHunt), not raw combat stats. neverExplores +
@@ -608,21 +603,21 @@ window.GameData.UNITS = {
   dire_wolf: {
     id: "dire_wolf", label: "Dire Wolf", symbol: "🐺", category: "military", raceOnly: "orc",
     attack: 3, defense: 1, movement: 4, visionRadius: 4, firstStrikePct: 0.03,
-    coinCost: 12, attackChars: ["𓆩"], doubleStrikePct: 0.1,
+    coinCost: 12, attackFx: ["bite"], doubleStrikePct: 0.1,
     neverExplores: true, nameSpecial: true,
   },
   impaler: {
     id: "impaler", label: "Impaler", symbol: "▲", category: "military", raceOnly: "orc", range: 2,
-    attack: 3, defense: 3, movement: 1, visionRadius: 2, attackChars: ["𐃆"], firstStrikePct: 0.1,
+    attack: 3, defense: 3, movement: 1, visionRadius: 2, attackFx: ["thrust"], firstStrikePct: 0.1,
     coinCost: 18,
   },
   wolf_rider: {
     id: "wolf_rider", label: "Wolf Rider", symbol: "♞", category: "military", raceOnly: "orc",
-    attack: 5, defense: 2, movement: 4, visionRadius: 4, firstStrikePct: 0.2, attackChars: ["➵", "➳"],
+    attack: 5, defense: 2, movement: 4, visionRadius: 4, firstStrikePct: 0.2, attackFx: ["arrow"],
     coinCost: 20, biggerPct: .2, doubleStrikePct: 0.2,
   },
   bog_witch: {
-    id: "bog_witch", label: "Bog Witch", symbol: "✦", category: "military", raceOnly: "orc",
+    id: "bog_witch", attackFx: ["hex"], label: "Bog Witch", symbol: "✦", category: "military", raceOnly: "orc",
     attack: 5, defense: 3, movement: 2, visionRadius: 3, 
     coinCost: 22, poisonChancePct: 0.5,
     // Baked directly into the unit rather than a tech effect -- the curse is
@@ -648,25 +643,25 @@ window.GameData.UNITS = {
     id: "wisp", label: "Wisp", symbol: "◌", category: "military", raceOnly: "orc",
     attack: 1, defense: 0, movement: 1, visionRadius: 6, flying: false,
     restrictedToTerrain: "swamp", burnChancePct: 0.10, frozenChancePct: 0.10, 
-    coinCost: 15, attackChars: ["🔥"], biggerPct: -0.3,
+    coinCost: 15, attackFx: ["fire"], deathFx: "fade", biggerPct: -0.3, castsShadow: false,
     cityBuildable: false, noUpkeep: true, nameSpecial: true, // a spirit, not a person
   },
   battering_ram: {
     id: "battering_ram", noItems: true, label: "Battering Ram", symbol: "⚙", category: "military", raceOnly: "orc",
     attack: 9, defense: 7, movement: 1, visionRadius: 2, siegePct: 1.5,
-    coinCost: 30, biggerPct: .5, attackChars: ["💥"], impactSmoke: true,
+    coinCost: 30, biggerPct: .5, attackFx: ["ram"], deathFx: "crumble",
     nameSpecial: true, // a machine, not a person -- see unit-names.js
   },
   ogre: {
     id: "ogre", label: "Ogre", symbol: "⚔", category: "military", raceOnly: "orc",
-    attack: 9, defense: 6, movement: 2, visionRadius: 3, siegePct: 0.50, attackChars: ["🪓", "💥", "🪨"],
+    attack: 9, defense: 6, movement: 2, visionRadius: 3, siegePct: 0.50, attackFx: ["axe", "slam"],
     coinCost: 32,  biggerPct: .5, rare: true,
   },
 
   dragon: {
     id: "dragon", label: "Dragon", symbol: "🐉", category: "military", raceOnly: "orc",
     attack: 11, defense: 9, movement: 6, visionRadius: 5, flying: true, range: 2, siegePct: 1.00, burnChancePct: 0.50,
-    coinCost: 55, biggerPct: 1.0, attackChars: ["🔥", "💥", "彡"], impactSmoke: true,
+    coinCost: 55, biggerPct: 1.0, attackFx: ["breath", "claw"],
     // No `rare` (2026-08-24): the build-cost premium was how the Dragon was
     // kept scarce back when Dragon Den was a +10% coin building. The Den is
     // now a hard structural prerequisite instead (see ai.js's
@@ -704,26 +699,26 @@ window.GameData.UNITS = {
   boar_sounder: {
     id: "boar_sounder", label: "Boar Sounder", symbol: "🐗", category: "military",
     attack: 3, defense: 2, movement: 2, visionRadius: 3, restrictedToTerrain: "plains",
-    coinCost: 12, attackChars: ["𓄏"],
+    coinCost: 12, attackFx: ["gore"],
     cityBuildable: false, noUpkeep: true, nameSpecial: true, neverExplores: true,
   },
   dire_spider: {
     id: "dire_spider", label: "Dire Spider", symbol: "🕷", category: "military",
     attack: 3, defense: 2, movement: 2, visionRadius: 4, restrictedToTerrain: "forest",
     webChancePct: 0.7,
-    coinCost: 12, attackChars: ["🕸️", "𓆩"],
+    coinCost: 12, attackFx: ["web", "venombite"],
     cityBuildable: false, noUpkeep: true, nameSpecial: true, neverExplores: true,
   },
   highland_griffin: {
     id: "highland_griffin", label: "Highland Griffin", symbol: "🦅", category: "military",
     attack: 3, defense: 2, movement: 3, visionRadius: 4, flying: true,
-    coinCost: 16, attackChars: ["彡"],
+    coinCost: 16, attackFx: ["claw"],
     cityBuildable: false, noUpkeep: true, nameSpecial: true, neverExplores: true,
   },
   basilisk: {
     id: "basilisk", label: "Basilisk", symbol: "🦎", category: "military",
     attack: 3, defense: 2, movement: 2, visionRadius: 2, restrictedToTerrain: "desert", 
-    coinCost: 14, attackChars: ["𓆩"], frozenChancePct: 0.20,
+    coinCost: 14, attackFx: ["bite"], frozenChancePct: 0.20,
     cityBuildable: false, noUpkeep: true, nameSpecial: true, neverExplores: true,
   },
   marsh_adder: {
@@ -735,14 +730,14 @@ window.GameData.UNITS = {
     // reads wrong -- see ai.js's applyPoisoned and overlays.js's "poisoned"
     // visual.
     poisonChancePct: 0.20,
-    coinCost: 12, attackChars: ["𓆩"],
+    coinCost: 12, attackFx: ["venombite"],
     cityBuildable: false, noUpkeep: true, nameSpecial: true, neverExplores: true,
   },
   frost_lynx: {
     id: "frost_lynx", label: "Frost Lynx", symbol: "🐆", category: "military",
     attack: 3, defense: 2, movement: 3, visionRadius: 4, restrictedToTerrain: "tundra",
     frozenChancePct: 0.20,
-    coinCost: 14, attackChars: ["𓆩"],
+    coinCost: 14, attackFx: ["frostclaw"],
     cityBuildable: false, noUpkeep: true, nameSpecial: true, neverExplores: true,
   },
   // Treasure Trow: a harmless folklore spirit from Orkney/Shetland tradition.
@@ -771,7 +766,7 @@ window.GameData.UNITS = {
     id: "giltmaw", label: "Giltmaw", symbol: "🧰", category: "military",
     attack: 2, defense: 2, movement: 2, visionRadius: 3,
     webChancePct: 0.7,
-    coinCost: 12, attackChars: ["𓆩", "🪙"],
+    coinCost: 12, attackFx: ["bite", "coins"],
     cityBuildable: false, noUpkeep: true, nameSpecial: true, neverExplores: true,
   },
 };
@@ -806,19 +801,6 @@ window.GameData.getUnit = function (unitId) {
   const unit = window.GameData.UNITS[unitId];
   if (!unit) throw new Error(`[GameData] Unknown unit id: "${unitId}"`);
   return unit;
-};
-
-/**
- * Fallback attack-animation glyphs for any unit that doesn't define its own
- * `attackChars` array. Add a per-unit `attackChars: ["...", "..."]` to a unit
- * definition above to give it its own set -- one is picked at random each
- * time that unit attacks (see render.js's drawCombatSlashes).
- */
-window.GameData.DEFAULT_ATTACK_CHARS = ["☽"];
-
-window.GameData.getAttackChars = function (unitId) {
-  const unit = window.GameData.UNITS[unitId];
-  return (unit && unit.attackChars) || window.GameData.DEFAULT_ATTACK_CHARS;
 };
 
 window.GameData.unitMaxHP = function (attackStat, defenseStat, unitId) {

@@ -63,11 +63,11 @@ window.GameConfig = {
   // stamp, and the only cost of forgetting is being told the wrong thing.
   build: {
     /** Local date this build was cut, YYYY-MM-DD. */
-    date: "2026-10-17",
+    date: "2026-12-22",
     /** Local time this build was cut, 24-hour HH:MM. */
-    time: "15:06",
+    time: "09:33",
     /** Monotonic build counter -- increment it, don't recompute it. */
-    number: 348,
+    number: 349,
   },
 
   // =========================================================================
@@ -946,88 +946,44 @@ window.GameConfig = {
     resourceExhaustionChanceTendingToTheEarth: 0.04,
 
     /**
-     * RIVER COURSES (2026-09-09, user-directed: "rivers are very square")
-     * ------------------------------------------------------------------
-     * Tuning for worldgen.js's generateRivers. The old walk was greedy
-     * steepest-descent over elevationRank(), a six-value lookup keyed off
-     * TERRAIN TYPE -- plains/forest/desert/tundra all scored 3, so across a
-     * continent's flat interior every candidate tied, and the tie-break
-     * (`<=` against the running best, with dirs ordered n,s,e,w) handed the
-     * win to WEST every single time. That is where the dead-straight runs
-     * and hard right angles came from: not from the renderer, from a walk
-     * with no gradient and a compass-biased tie-break.
-     *
-     * The replacement scores each candidate as
-     *
-     *     drop  +  inertia*(continues heading)  +  meander*noise
-     *
-     * and picks among them with a softmax rather than an arg-max. All four
-     * weights below live in the same units as `drop`, i.e. raw elevation
-     * difference between two adjacent tiles of the elevArr noise field.
-     * That field runs 0..1 at elevationScale 0.07 (~14-tile wavelength), so
-     * a typical adjacent-tile drop is a couple of hundredths -- which is
-     * the magnitude every constant here is sized against.
+     * RIVER COURSES (2026-12-22): rain runs downhill over the height map, and
+     * a river is where enough of it has come together -- see worldgen.js's
+     * generateRivers. HOW MUCH river a map gets is not set here but by
+     * WORLD_TYPE_CONFIG's per-type `riverTileShare` in worldgen.js, as river
+     * tiles pay yields; everything here only shapes where it goes. Affects
+     * new games only.
      */
     rivers: {
-      /** HOW MUCH river a map gets is NOT set here -- it is
-       *  WORLD_TYPE_CONFIG's per-type `riverTileShare` in worldgen.js, since
-       *  the four world types were each tuned to a different density. Every
-       *  constant in this block shapes the COURSE a river takes; none of
-       *  them changes how much river ends up on the map, which is the whole
-       *  point of targeting a tile share rather than a river count. */
-      /** Hard cap on a single course's length in tiles. Well above the old
-       *  40 because a meandering course covers less straight-line distance
-       *  per step, so the old cap would strand inland rivers that used to
-       *  reach the sea. Rarely the binding constraint in practice -- courses
-       *  end at the sea or in a basin long before this. */
-      maxSteps: 120,
-      /** Shortest course worth stamping, for a walk that never reached the
-       *  sea. Sampling makes the walk box itself in more often than the old
-       *  greedy one did, and a four-tile fragment sitting in the middle of a
-       *  plain reads as a bug rather than as a spring. A course that DID
-       *  reach the sea is always kept however short -- that one is a real,
-       *  if stubby, river. */
-      minLength: 5,
-      /** Bonus for continuing the previous heading. This is what keeps a
-       *  course from degenerating into a zigzag: without it, three candidates
-       *  scoring within noise of each other produce a new direction almost
-       *  every step. Half a typical adjacent-tile drop, so real terrain
-       *  comfortably beats habit but a coin-flip does not. Raising it
-       *  straightens rivers out again -- at 0.018 the longest dead-straight
-       *  run went back up from 8 tiles to 13. */
-      inertia: 0.010,
-      /** Frequency of the meander noise field, in the same units as
-       *  elevationScale. Deliberately LOWER than elevation's own 0.07 (~20-
-       *  tile lobes vs ~14): the wander has to be longer-wavelength than the
-       *  terrain it wanders across, or it reads as jitter rather than as a
-       *  river taking the long way around. */
-      meanderScale: 0.05,
-      /** Weight on that field. Comparable to `inertia` -- together they are
-       *  what let a river leave the locally-steepest path for a few tiles. */
-      meanderWeight: 0.015,
-      /** Softmax temperature for the weighted pick. At 0.010, a candidate one
-       *  typical drop better than another is taken ~6x as often -- decisive
-       *  where the terrain is decisive, near-random where it is flat. Set
-       *  this very small to approach the old greedy behaviour. */
-      temperature: 0.010,
-      /** Total ELEVATION a river may climb over its whole course, to get out
-       *  of the local minima a smooth noise field is full of. Without a
-       *  budget, raising maxSteps buys nothing: the walk dead-ends at the
-       *  first dimple, which measured as rivers averaging 22 tiles instead
-       *  of the ~75 they need to reach the sea. In elevArr units, so this is
-       *  a fraction of the map's whole elevation range -- small enough that
-       *  a river still runs downhill overall by a wide margin. */
-      uphillBudget: 0.50,
-      /** ...and how much it may climb in any ONE of those steps, which is
-       *  the guard that actually stops a river walking up a mountainside:
-       *  the total budget alone would happily spend itself on a few big
-       *  climbs. This is the single most sensitive constant in the block for
-       *  course length -- at 0.04 rivers averaged 32 tiles, at 0.08 they
-       *  averaged 56, because most saddles between two noise basins sit in
-       *  that gap. Above ~0.08 it stops mattering (nothing is left to
-       *  unblock), so this is the top of the useful range, not a limit
-       *  chosen for its own sake. */
-      maxStepRise: 0.08,
+      /** How much rain falls on each terrain. Springs start sooner where this
+       *  is high, so most rivers rise in the hills and few in a desert. */
+      rain: {
+        mountains: 4.0, hills: 2.4, swamp: 1.3, forest: 1.2, plains: 1.0,
+        tundra: 0.8, desert: 0.4, coast: 1.0, ocean: 1.0,
+      },
+      /** How far out of its way water goes over even ground: some tiles are
+       *  this much harder to cross, in units of height (land spans about
+       *  0-1). Raise it and rivers wind more but run uphill more often too. */
+      wander: 0.01,
+      /** What crossing any tile costs, in units of height. Only there so that
+       *  water on dead level ground still heads for the sea. */
+      stepToll: 0.0001,
+      /** How strictly water takes the steepest way down. 0 is any way down, 1
+       *  goes by how steep each is, 3 or more nearly always the steepest. */
+      steepness: 1,
+      /** A river running straight for more tiles than this gets a bend. */
+      longestReach: 5,
+      /** Shortest stream worth having, in tiles. */
+      minLength: 3,
+      /** A body of water up to this many tiles is a lake: rivers run into it
+       *  and one runs out again. Anything larger is where rivers end. */
+      lakeTiles: 12,
+      /** On a world without any sea, one hollow per this many tiles is where
+       *  the rivers around it end. */
+      basinTiles: 420,
+      /** How much higher the next tile may be for a small river to be sent
+       *  across to a bigger one running right beside it, and how much higher,
+       *  per tile of its length, the ground a new bend is led over. */
+      joinRise: 0.03,
     },
   },
 
@@ -1256,6 +1212,175 @@ window.GameConfig = {
      *  render.js's MOVE_STEP_MIN_MS keeps that compression from collapsing
      *  the walk into an invisible blur. */
     moveAnimMaxMs: 1500,
+
+    /**
+     * MAP STYLE -- the whole-map layers in js/ui/mapstyle.js (2026-12-21,
+     * user-directed "map cleanup": the land should read as one painted place,
+     * with kingdoms marked by glowing borders rather than colored squares).
+     * Purely cosmetic. Distances are in tiles, alphas are 0-1.
+     */
+    mapStyle: {
+      /** Thin square grid over the map. Off by default since 2026-12-21; the
+       *  Interface menu's "Toggle Grid Lines" still turns it on. */
+      gridOnByDefault: false,
+
+      /** Large soft patches of warm light and cool shade over the ground, so
+       *  a wide field of one terrain isn't a flat sheet of repeated tiles.
+       *  patchTiles is roughly how wide one patch is. */
+      landLight: {
+        enabled: true,
+        patchTiles: 5,
+        lightColor: "#ffe6a0", lightAlpha: 0.17,
+        shadeColor: "#0c1a30", shadeAlpha: 0.27,
+      },
+
+      /** Kingdom borders, in each race's borderColor (races.js). The land
+       *  inside stays nearly untinted on purpose: a player reads territory
+       *  from its EDGES, and the old flat 45% tint hid the terrain art. */
+      territory: {
+        interiorAlpha: 0.07,
+        /** Glow along the inside of the border: strength at the edge, and how
+         *  far in it fades. Keep glowWidth below 1 -- mapstyle.js only looks
+         *  one tile around. */
+        glowAlpha: 0.46,
+        glowWidth: 0.55,
+        /** The line itself. minLinePx keeps it readable zoomed right out. */
+        lineWidth: 0.05,
+        minLinePx: 1.5,
+        casingAlpha: 0.6,
+        /** How far inside its own land a border runs, so two neighbors' lines
+         *  sit side by side instead of on top of each other. */
+        inset: 0.06,
+        cornerRadius: 0.28,
+        /** Unclaimed gaps up to this many tiles, fully inside one realm, get a
+         *  faint line instead of a glowing border of their own. */
+        maxPocketTiles: 4,
+        pocketAlpha: 0.38,
+        /** How much of the border's own colour shows through at night (0 =
+         *  tinted blue with everything else, 1 = as bright as by day). */
+        nightShine: 0.75,
+      },
+
+      /** Unexplored land, and the dimming over land seen earlier but not now. */
+      fog: {
+        color: "#1a1f2a",
+        /** Brightness swing (0-255) of the fog's mottled texture. */
+        texture: 13,
+        /** How far the fog's edge reaches over explored tiles. Under 1, and
+         *  modest: a resource beside the fog must stay easy to see. */
+        featherTiles: 0.8,
+        /** How much fog fills in the corners of a stair-stepped edge. 0 = none;
+         *  much above 0.6 starts to bury corner tiles. */
+        cornerFill: 0.5,
+        rememberedColor: "#0a0c10",
+        rememberedAlpha: 0.55,
+        rememberedFeather: 0.7,
+      },
+
+      /** Share of owned tiles that show a small flavor prop (farm plot, dock
+       *  post, ...). There is only one water prop per race, so it has to be
+       *  much rarer than the land set or it reads as a pattern. */
+      props: { landChance: 0.65, waterChance: 0.16 },
+    },
+
+    /**
+     * LANDSCAPE -- natural-looking land terrain, js/ui/landscape.js
+     * (2026-12-22). Trees, mounds and peaks scattered in clusters that cross
+     * tile edges, over ground whose edges wander off the grid. Purely
+     * cosmetic; the MIDDLE of a tile always shows its own terrain.
+     */
+    landscape: {
+      /** false = the previous look, one framed picture per tile. */
+      enabled: true,
+      /** How far a terrain edge strays from the tile edge, in tiles. Much
+       *  above 0.3 and it gets hard to tell which tile is which. */
+      edgeWander: 0.24,
+      /** How soft that edge is. Low = crisp. */
+      edgeSoftness: 0.14,
+      /** How full each terrain is of its own objects, roughly 0-1. */
+      forestDensity: 0.95,
+      swampDensity: 0.55,
+      /** How much of a swamp is open water, roughly 0-1. */
+      bogWater: 0.36,
+      hillDensity: 0.4,
+      mountainDensity: 0.46,
+      /** Share of the trees, hills and peaks along a river that may stand in
+       *  front of it. 0 keeps the water in full view, 1 lets a forest hide it. */
+      riverCover: 0.35,
+      /** How often a small tree stands beside a river on open plains, 0-1. */
+      riversideTrees: 0.2,
+      /** Coastline: a band of sand, then a softer one of foam, in tiles. */
+      beachWidth: 0.12,
+      beachColor: "#e2d3a4",
+      foamWidth: 0.07,
+      foamColor: "#eaf4f2",
+      /** Milliseconds per frame allowed for refreshing out-of-date ground,
+       *  e.g. trees making way for a new road. */
+      rebakeBudgetMs: 5,
+      /** Land outside the view is painted ahead of time while the map stands
+       *  still, one piece per this many ms. */
+      bakeAheadMs: 90,
+    },
+    /**
+     * RIVERS (2026-12-22) -- how they are drawn; where they run is decided by
+     * world.rivers above. See js/ui/rivers.js. Lengths and widths in tiles.
+     * Their colors, per terrain, are in terrain.js's TERRAIN_DECALS.river.
+     */
+    rivers: {
+      /** Width of a stream, what the river tiles upstream add to it (times
+       *  the square root of how many there are), and the most it gets to. */
+      width: 0.045,
+      widening: 0.016,
+      maxWidth: 0.18,
+      /** How much wider it is where it runs into the sea. */
+      mouthFlare: 1.9,
+      /** How uneven its banks are, 0-1. */
+      raggedness: 0.3,
+      /** How far its bends swing out, how long one is, and how much of that
+       *  each terrain allows: rivers wind over flat land and run straighter
+       *  between hills. */
+      bends: 0.3,
+      bendLength: 1.7,
+      winding: { plains: 1, swamp: 1, forest: 0.8, desert: 0.75, tundra: 0.8, hills: 0.45, mountains: 0.25 },
+      /** Bare bank on each side, and how far the land around it is greener. */
+      bankWidth: 0.028,
+      greenReach: 0.13,
+      /** How thickly reeds and stones line the banks, 0-1. */
+      bankside: 0.35,
+      /** Pool at the end of a river that never reaches the sea. */
+      poolSize: 0.2,
+      /** Now and then a river parts around an island: chance per tile, its
+       *  length, and how far it pushes each bank out. */
+      islandChance: 0.06,
+      islandLength: 0.9,
+      islandWidth: 0.085,
+    },
+
+    /**
+     * SHADOWS -- js/ui/shadows.js (2026-12-22). Purely cosmetic. How long and
+     * how strong they are through the day is `shadow` in dayNight.slots below;
+     * this is everything that doesn't change with the hour. Heights and
+     * lengths are in tiles.
+     */
+    shadows: {
+      enabled: true,
+      color: "#10182c",
+      /** [length, strength] when the player has the day/night cycle off. */
+      noCycle: [0.45, 0.40],
+      /** How far back, up the screen, a shadow runs for each unit of height.
+       *  Never negative: a shadow that falls toward the viewer lies clear of
+       *  what casts it, and the thing seems to hover. */
+      rise: 0.3,
+      /** The dark patch where something touches the ground, as a share of the
+       *  width it stands on. */
+      contactSize: 1.15,
+      /** Longest a shadow gets, however tall the thing or low the sun. */
+      maxLength: 0.95,
+      /** How tall a wall is. Its art is painted from above and can't tell. */
+      wallHeight: 0.26,
+      /** How much of the shadows a fully overcast sky takes away, 0-1. */
+      rainFade: 0.65,
+    },
 
     /**
      * Drifting cloud layer -- purely cosmetic atmosphere drawn on its own
@@ -1669,6 +1794,10 @@ window.GameConfig = {
        * of the cycle the moon is up, so the clock widget and the world
        * agree by construction.
        *
+       * `shadow` is [length, strength] of the shadows everything casts (see
+       * js/ui/shadows.js): length as a share of the thing's own height, so
+       * short at noon and long with a low sun; at night it is the moon's.
+       *
        * BUILDING windows are deliberately NOT governed by this flag -- they
        * schedule themselves per window (see `windows` below) and start
        * lighting a turn earlier, at first dusk, because a settlement
@@ -1712,18 +1841,18 @@ window.GameConfig = {
        * its intensity.
        */
       slots: [
-        { tint: "#000000", alpha: 0.00, cool: "#1a3a8a", colorize: 0.00, unitLights: false }, //  0  Day 1
-        { tint: "#000000", alpha: 0.00, cool: "#1a3a8a", colorize: 0.00, unitLights: false }, //  1  Day 2
-        { tint: "#000000", alpha: 0.00, cool: "#1a3a8a", colorize: 0.00, unitLights: false }, //  2  Day 3
-        { tint: "#000000", alpha: 0.00, cool: "#1a3a8a", colorize: 0.00, unitLights: false }, //  3  Day 4
-        { tint: "#000000", alpha: 0.00, cool: "#1a3a8a", colorize: 0.00, unitLights: false }, //  4  Day 5
-        { tint: "#000000", alpha: 0.00, cool: "#1a3a8a", colorize: 0.00, unitLights: false }, //  5  Day 6
-        { tint: "#3a2410", alpha: 0.15, cool: "#6e5230", colorize: 0.14, unitLights: false }, //  6  Dusk 1 -- first hint of dusk, muted amber-brown (user-reported 2026-09-07: an earlier, more saturated orange here read as "too orange" for just the first turn of dusk)
-        { tint: "#2e1430", alpha: 0.22, cool: "#553a72", colorize: 0.34, unitLights: true }, //  7  Dusk 2 -- dusk violet
-        { tint: "#111722", alpha: 0.26, cool: "#31437c", colorize: 0.54, unitLights: true }, //  8  Midnight 1 (was Night 2)
-        { tint: "#101521", alpha: 0.28, cool: "#2f4079", colorize: 0.58, unitLights: true }, //  9  Midnight 2 -- the small hours (was Night 3, the old peak)
-        { tint: "#141d3d", alpha: 0.22, cool: "#2a53c8", colorize: 0.42, unitLights: true }, // 10  Dawn 1 -- cold indigo
-        { tint: "#2e2618", alpha: 0.14, cool: "#8a7038", colorize: 0.16, unitLights: false }, // 11  Dawn 2 -- first warm light
+        { tint: "#000000", alpha: 0.00, cool: "#1a3a8a", colorize: 0.00, unitLights: false, shadow: [0.60, 0.39] }, //  0  Day 1
+        { tint: "#000000", alpha: 0.00, cool: "#1a3a8a", colorize: 0.00, unitLights: false, shadow: [0.46, 0.41] }, //  1  Day 2
+        { tint: "#000000", alpha: 0.00, cool: "#1a3a8a", colorize: 0.00, unitLights: false, shadow: [0.38, 0.42] }, //  2  Day 3
+        { tint: "#000000", alpha: 0.00, cool: "#1a3a8a", colorize: 0.00, unitLights: false, shadow: [0.38, 0.42] }, //  3  Day 4
+        { tint: "#000000", alpha: 0.00, cool: "#1a3a8a", colorize: 0.00, unitLights: false, shadow: [0.48, 0.41] }, //  4  Day 5
+        { tint: "#000000", alpha: 0.00, cool: "#1a3a8a", colorize: 0.00, unitLights: false, shadow: [0.70, 0.40] }, //  5  Day 6
+        { tint: "#3a2410", alpha: 0.15, cool: "#6e5230", colorize: 0.14, unitLights: false, shadow: [1.05, 0.38] }, //  6  Dusk 1 -- first hint of dusk, muted amber-brown (user-reported 2026-09-07: an earlier, more saturated orange here read as "too orange" for just the first turn of dusk)
+        { tint: "#2e1430", alpha: 0.22, cool: "#553a72", colorize: 0.34, unitLights: true, shadow: [1.25, 0.27] }, //  7  Dusk 2 -- dusk violet
+        { tint: "#111722", alpha: 0.26, cool: "#31437c", colorize: 0.54, unitLights: true, shadow: [0.60, 0.20] }, //  8  Midnight 1 (was Night 2)
+        { tint: "#101521", alpha: 0.28, cool: "#2f4079", colorize: 0.58, unitLights: true, shadow: [0.60, 0.20] }, //  9  Midnight 2 -- the small hours (was Night 3, the old peak)
+        { tint: "#141d3d", alpha: 0.22, cool: "#2a53c8", colorize: 0.42, unitLights: true, shadow: [1.15, 0.22] }, // 10  Dawn 1 -- cold indigo
+        { tint: "#2e2618", alpha: 0.14, cool: "#8a7038", colorize: 0.16, unitLights: false, shadow: [1.00, 0.34] }, // 11  Dawn 2 -- first warm light
       ],
 
       /**
@@ -2029,14 +2158,14 @@ window.GameConfig = {
          * catching the light" on a second look, not as lit water.
          *
          * Graded by how well each actually reflects -- open ocean is a broad
-         * flat mirror, coast is broken by shallows and shore, and a river is
-         * a thin ribbon crossing a land tile, so most of that tile is not
-         * water at all.
+         * flat mirror, coast is broken by shallows and shore. A river's goes
+         * on the ribbon of water itself, not on the tile around it, and being
+         * that thin it needs more to be seen at all.
          */
         surfaces: {
           ocean: { cutout: 0.20, glow: 0.13 },
           coast: { cutout: 0.15, glow: 0.10 },
-          river: { cutout: 0.10, glow: 0.07 },
+          river: { cutout: 0.26, glow: 0.16 },
         },
         /**
          * Shimmer -- moonlight on water moves.

@@ -15,11 +15,10 @@
  * specific app never set the OS-wide preference, so the OS query alone
  * isn't enough -- but it's still the sensible default for everyone else.
  *
- * Deliberately NOT gated by this module: combat slashes and death effects
- * (overlays.js). Those are feedback for a discrete action the player just
- * took, not ambient decoration -- removing them costs information a
- * reduced-motion player still needs. Their on-screen duration is short by
- * design already.
+ * Attacks, spells and deaths (battlefx.js) are never switched OFF by this:
+ * they are feedback for a discrete action, not ambient decoration, and
+ * removing them costs information a reduced-motion player still needs. They
+ * do turn calmer: no scatter, no spinning, and the fallen fade in place.
  *
  * Persistence mirrors music.js's loadPersistedVolumes/persistVolumes
  * pattern exactly (same try/catch-and-fall-back-silently shape, same

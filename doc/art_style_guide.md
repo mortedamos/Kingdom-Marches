@@ -600,6 +600,23 @@ decided with the user before generating. It supersedes any earlier
 per-tile prompts and refines §3/§5's general terrain framing with
 terrain-specific rules.
 
+> **2026-12-22: terrain tiles are no longer drawn whole.**
+> `js/ui/landscape.js` lifts the trees, mounds, peaks and surface detail off
+> each tile's flat ground colour and scatters them over ground whose edges and
+> coastlines wander off the grid. What that means for new terrain art:
+> - Keep the ground one flat, even colour, or the objects can't be lifted off.
+> - Keep objects separate and clear of the frame edge. In forest art at least
+>   one tree at the front of each clump must not be overlapped by another.
+> - Light from the upper left, as now: objects are never mirrored.
+> - Re-check that tile's entry in `TERRAIN_DECALS` (js/data/terrain.js), which
+>   records where each object sits and the ground colours.
+> - Swamp pools and rivers (§10a) are painted in code, so swamp art only needs
+>   its trees.
+>
+> Tall mountains are still whole sprites drawn by render.js. The whole-tile
+> look below is what shows if `view.landscape.enabled` is false, and in the
+> Knowledge Base.
+
 ### Tileability and cross-terrain melding are two different problems
 
 The renderer (`render.js`) draws each tile as an independent square, edge
@@ -871,10 +888,9 @@ mosaic.
 
 > **Rivers no longer use any of this (2026-09-09).** Everything below still
 > describes ROADS accurately, and the shoreline subsection after it is still
-> current. Rivers moved off stub art entirely and are now drawn as curves in
-> code — see §10a for what replaced it and why. River paragraphs below are
-> kept because the reasoning behind them (rimless fills, overlap at joins,
-> matching the coast's blue) carried straight over to the new implementation.
+> current. Rivers moved off stub art entirely and are now painted into the
+> ground in code — see §10a. River paragraphs below are kept for the reasoning
+> behind them (matching the coast's blue, no river on water tiles).
 >
 > Note also that `tools/make-road-stubs.ps1` and `tools/make-river-stubs.ps1`,
 > cited below, **are not in the repo** — only `make-shore-stubs.ps1` survives.
@@ -970,149 +986,69 @@ gotchas hit along the way, worth knowing before doing this again:
   values you set going in, when computing screen coordinates for a
   manual pixel sample.
 
-## 10a. Rivers — procedural curves, no art at all (2026-09-09)
+## 10a. Rivers — drained from the height map, painted into the ground (2026-12-22)
 
-User report: *"rivers are very square and do not feel natural. They turn at
-90 degree angles, do not appear to meander, and are not animated at all."*
-All three were true, and only the first was the renderer's fault.
+No art files: `worldgen.js` decides where rivers run, `js/ui/rivers.js` turns
+that into whole rivers, and `js/ui/landscape.js` paints them into the ground.
+This is the third version. What the earlier ones were asked for still holds,
+so check any change against this list:
 
-**Why the stub technique could not be fixed in place.** §10's approach stamps
-a hub at the exact tile centre plus one centre→edge-midpoint band per
-connection. Every path it can express is therefore Manhattan: a turning tile
-is two perpendicular axis-aligned bands meeting in a literal elbow. The stub
-art's hand-authored wobble cannot help, because §10 requires that wobble to
-taper to zero at the centre and at the edge crossing so neighbours line up —
-which is exactly where the turn happens. Adding a corner elbow asset would
-have fixed corners while leaving straight runs ruler-straight, and there was
-no generator script left to author it with.
+| Asked for | When | How it is met now |
+|---|---|---|
+| Not "very square", no 90° turns; meander; move | 2026-09-09 | one smooth line per river, bends of its own, glints |
+| Not "hard blue lines drawn over the terrain" | 2026-09-09 | soft greener ground, uneven bank, then water |
+| "Generally (but not uniformly) narrower" | 2026-09-09 | a stream is about 0.06 tile wide, the biggest 0.18, banks uneven |
+| In rare tiles, "split and rejoined itself, forming a small island" | 2026-09-09 | `islandChance`: a long lens in line with the flow, never a loop on one side |
+| Look like real rivers, using the height map | 2026-12-22 | rain runs downhill; streams join and widen toward the sea |
+| Be part of the terrain: "go behind trees or mountains" | 2026-12-22 | painted before the trees, mounds and peaks go in |
 
-**What replaced it** (`render.js`, `drawRiverOverlay` and its neighbours):
-one quadratic Bézier per tile, through a waypoint jittered ±0.15 tile off the
-tile centre. Two properties do the work:
+**Where they run** (`generateRivers`). Every land tile drains to the sea by the
+way that climbs least, rain adds up on the way down, and the wettest tiles get
+a river until the map type's `riverTileShare` is met. So streams only ever
+join: no splits, no loops, no river without a way out. About a quarter of
+steps still climb a little, because the height map is bumpy on the scale of a
+tile. Until then each river was walked on its own, which left 20–40 splits and
+some closed loops on a map.
 
-1. Every point is hashed from **tile coordinates**, never from the tile
-   object — `drawRememberedTile` is handed a fog snapshot rather than a live
-   tile, and both must produce the identical curve. The hash and jitter are
-   lifted from `render3d.js`'s `riverHash`/`riverWaypoint` (salts 11 and 13
-   included), so the 2D and 3D views finally agree on where a river runs.
-2. A direction's endpoint is not the edge midpoint but the point where the
-   segment `waypoint(self) → waypoint(neighbour)` **crosses the shared
-   boundary**. Because that point lies on the segment, the curve's tangent
-   there is collinear with it — and so is the neighbour tile's, since it is
-   the same segment. The join is tangent-continuous with no kink, and each
-   tile's curve stays inside its own footprint. Verified over every river edge
-   on a generated map: 238 edges, zero crossing mismatches, zero
-   non-collinear joins, every crossing inside its edge span.
+`riverTileShare` is a balance number, not a look: river tiles pay yields and
+kingdoms start near them. Tune looks with `world.rivers` and `view.rivers` in
+config.js instead.
 
-**Softening the banks** (2026-09-09, user-directed: the first pass "read more
-like hard blue lines drawn over the terrain"). A plain canvas stroke has a
-hard edge, so the band met the ground in a one-pixel blue-to-green cut. Four
-translucent stops under the channel — two of shoreline sand, two of shallow
-blue — accumulate into a gradient. Being translucent, they blend with whatever
-terrain is actually beneath, so the same wash reads blue-green over plains and
-blue-tan over desert with the renderer never sampling terrain colour. The sand
-tone is sampled from `shore_cardinal.png` deliberately: that stub is how this
-game already draws water meeting land at every coastline, and a river should
-speak the same language rather than invent a second one.
+**What they look like** (`rivers.js`). The tile path is smoothed into one line
+from spring to mouth, then gets bends: wide on flat land, slight between hills
+(`winding`). Width goes by how many river tiles lie upstream. Springs start as
+a trickle, mouths open into the sea, and a stream meets a bigger river at a
+slant. Two rules matter if you change this:
 
-**Varying the width** (same session, user-directed). The retired PNG's band
-ran 7–12px of 64; a constant-width stroke reads as pipe. Each channel is split
-into six exact sub-arcs (via the Bézier blossom, so the shape is unchanged)
-and each is stroked at a width from a two-sine function of **map** position.
-Map position, not tile position and not a per-tile hash, is load-bearing: the
-width at a shared crossing must come out the same from both tiles or every
-tile boundary shows a step in the silhouette, putting the grid back on screen.
-Measured worst-case step at a boundary: 0.34px at default zoom.
+- The water stays inside the tiles that carry `hasRiver`. Those tiles pay a
+  bonus and some units move faster on them, so what is seen has to match.
+- Nothing may depend on `riverFlowTo` being there, or on rivers forming a
+  tree. Maps saved before 2026-12-22 have loops and splits, and maps from
+  before 2026-09-09 don't store a direction at all.
 
-**Narrower than the old art, and less uniformly so** (same session,
-user-directed: "generally (but not uniformly) narrower"). The first pass
-matched the retired PNG's 0.14-tile average exactly and still read as too
-heavy — a crisp stroke looks wider than a roughly-painted band of the same
-width. The base dropped to 0.105 and the variation widened to ±0.42 at the
-same time: the point was not a uniformly thinner river but a mostly-thinner
-one that still swells to about the old average here and there. The bank stops
-were widened in compensation (they are multiples of the band, so they would
-otherwise have shrunk with it, and a thin hard line is exactly what the banks
-exist to prevent).
+**How they sit in the land** (`landscape.js`, `paintRiver`). A river takes the
+colours of the terrain it crosses (`TERRAIN_DECALS.river` in terrain.js), murky
+green in a swamp and pale through snow, and they run into each other along the
+same wandering edges as the terrain itself. The far bank is darker, because from this angle
+its face is what you see. Reeds and stones break up the banks, and a small tree
+stands here and there. Then the big objects go in front:
 
-**Braided reaches** (same session, user-directed: "in some rare tiles, the
-river split and rejoined itself, forming a small island"). On ~4% of
-through-tiles — about six per reference map — a side channel divides off the
-main curve, bows ~0.19 tile to one side, and rejoins downstream, leaving a
-lens of land midstream.
+- About a third of the trees and peaks near a river may cover it
+  (`riverCover`). At 0 every river lies in an empty lane and looks painted on
+  again; at 1 a forest swallows it.
+- Mounds never cover one. They are so low that it looks like a gap.
+- Resource icons move to the driest of their three spots on the tile, and tall
+  peaks don't stand on river tiles.
 
-**This is where the channel representation became cubic.** The first attempt
-made the side channel a single quadratic from A to B with its control point
-pushed sideways, and the user's verdict was immediate: it "reads as a forced
-jug-handle shape, rather than a natural branch aligning to the flow of the
-water". That is exactly what the construction produces, and it is worth
-understanding why, because the fix is not a tuning value. A quadratic has one
-control point, so its tangent at the start and its "pull" toward the bulge are
-the *same vector* — push the control sideways to get an island and the branch
-necessarily leaves the river sideways too. Measured on a representative
-straight reach: **55.7°**. Water does not do that.
+**Movement.** The ground is a saved picture, so only the glints are drawn each
+frame: a faint highlight slides down each tile's length of river at 0.36 Hz,
+fading in and out over the whole trip and again where it slips behind a tree.
+Off with reduced motion and when zoomed far out. At night the moonlight follows
+the ribbon of water, not the whole tile.
 
-The fix is to take the tangents FROM the main curve at the split and rejoin
-points and impose them on the branch, which needs both end tangents set
-independently — so, cubics. The side channel is two cubics meeting at the
-island's widest point, each leaving one end along the flow and arriving at the
-other already turned parallel to it. Same measurement after: **0.0°**, with
-the separation opening gradually (0 → 0.03 → 0.09 → 0.19 tile) into a long
-lens instead of a loop.
-
-Everything else is a cubic now too, promoted exactly from the quadratics via
-`quadToCubic` (a quadratic is a cubic; the conversion is not an
-approximation). `cubicSub` — the exact-sub-arc split the width variation
-depends on — was checked against its parent curve over 6000 samples across 200
-random curves: worst deviation 5.55e-16.
-
-Two more things make the braid safe. Both its ends sit **on the main curve**,
-not at the tile's crossing points, so the tile still meets its neighbours
-exactly as an unbraided one would and the braid is entirely internal. And both
-strands run narrower than a single channel would (0.78 and 0.58) — physically
-right for a divided flow, and what leaves enough room between them to read as
-an island rather than one wide channel with a streak down it. The bulge goes
-toward whichever side has more room inside the tile (on a bend the outside
-runs out of tile first), with the hash breaking the tie on a straight reach so
-the islands don't all sit on the same bank.
-
-Note this is a *rendering* feature only: `hasRiver` is untouched, so the tile
-pays one river's yield, the AI sees one river, and the 3D view draws one
-channel. An island that mattered to gameplay would have to be a worldgen
-change, and would want a real land tile rather than a lens between two curves.
-
-**Two rules carried over from §10, and one added.**
-- Rimless. No dark outline; the bank stops are *lighter* than the channel.
-- Overlap at joins, don't butt — the channel overshoots slightly past the
-  crossing, the same insurance §10's stubs got from overshooting the centre.
-- **New:** any pass drawn at alpha < 1 must use `lineCap: "butt"`. At alpha 1
-  two tiles' overshooting round caps overlap invisibly (same colour) and
-  usefully. Below alpha 1 the same overlap double-composites into a darker
-  bead sitting exactly on the tile boundary — the seam §10's taper rule
-  existed to prevent, reintroduced by the back door.
-
-**Flow animation.** Rivers were the only water on the map that didn't move —
-ocean and coast have animated since they were authored. A faint highlight
-slides downstream along each tile's own curve at 0.36 Hz, its alpha a sine
-over the whole travel so it fades in and out rather than switching. That
-envelope also removes the need for any cross-tile phase alignment, which is
-why a scrolling `setLineDash` was rejected: dash phase cannot align across
-tiles that each stroke their own path, so every boundary would show a
-discontinuity. Direction comes from `tile.riverFlowTo`, set by worldgen;
-where it's absent (maps generated before this) the glint is skipped rather
-than guessed, because no rule reading one tile's own flags can be coherent —
-a river turning north gives a corner `{w,n}` and the tile above `{s,e}`, and
-any fixed precedence makes one such pair point at each other.
-
-Gated on `UI.motion.isReduced()` and on tile size, live tiles only. Measured
-on a clutter-free river tile: 5% peak luminance swing on band pixels, 0.44%
-change per frame at 60fps — far under the project's no-flashing rule.
-
-**Half the squareness was never here.** See `worldgen.js`'s `generateRivers`:
-its walk scored neighbours with a six-value terrain-class lookup that tied
-across all flat land, and broke ties toward a fixed compass direction. On the
-old code the longest dead-straight east–west run averaged 21.7 tiles and hit
-38 on a 56-wide map. No renderer could have made that meander.
+If `view.landscape.enabled` is false, and in the Knowledge Base, `drawPlain`
+and `drawPreview` paint the same rivers in flat colours. The 3D view still
+draws its own straight segments from `hasRiver`.
 
 ---
 
@@ -1594,6 +1530,12 @@ many tall conical-roofed round towers, several visible banners.
   tangent point" caution documented there, and the same
   "Gemini undershoots true edge tangency by a few px, needs an
   align-wall-edges.ps1 touch-up" expectation.
+  **Replaced 2026-12-22:** the generated node was a wide pale floor of
+  concentric rings with a small roof in the middle, and at game size it read
+  as a target, not a tower. The current one is drawn by script, no Gemini:
+  paving taken from the straight wall piece, square battlements around the
+  rim, and a roof that covers most of the floor. If it is ever regenerated,
+  keep those proportions: roof about 60% of the width, no closed rings.
 - **Genuinely pale/bright stone, a deliberate palette departure.** Push
   past the general style guide's "muted, desaturated, earthy palette"
   default (§1) for this race specifically — bright white-gray dressed

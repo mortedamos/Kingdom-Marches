@@ -41,6 +41,8 @@ js/data/                  PURE DATA -- no logic.
   units.js                          Base unit stats; combat identity comes
                                     from properties (First Strike/Siege/
                                     Flying), not a role/counter triangle
+  battle-fx.js                      What attacks, spells and deaths look like;
+                                    units name theirs as attackFx, deathFx
   buildings.js                        Building data -- structures are placed
                                       on tiles adjacent to a city, not
                                       "inside" it, and can be attacked
@@ -61,8 +63,9 @@ js/data/                  PURE DATA -- no logic.
                                                      ability question bank
 
 js/engine/                GAME LOGIC -- reads data/, has none of its own.
-  worldgen.js                Elevation/climate noise -> terrain, rivers,
-                             ruins, resources, minimum-landmass enforcement
+  worldgen.js                Elevation/climate noise -> terrain, rivers (rain
+                             drained over the height map), ruins, resources,
+                             minimum-landmass enforcement
   influence.js                 The core mechanic: per-tile influence
                                accumulation, the 2/3 ownership threshold,
                                contested-tile decay
@@ -121,9 +124,31 @@ js/audio/
 js/ui/
   render.js                 Canvas 2D map rendering (terrain, units,
                             cities, toggleable influence overlay)
+  mapstyle.js                 Whole-map layers render.js draws over the
+                              ground: glowing territory borders, soft fog,
+                              land light (tuned in config's view.mapStyle)
+  shadows.js                  What units, cities, walls, trees and peaks
+                              cast on the ground: short at noon, long at
+                              dawn and dusk, made from the sprites' own
+                              outlines (tuned in config's view.shadows;
+                              length and strength by time of day is `shadow`
+                              in dayNight.slots)
+  landscape.js                Natural-looking ground: wandering terrain edges
+                              and coastlines, trees/hills/peaks scattered
+                              across tile edges, reusing the terrain tile art
+                              (tuned in config's view.landscape; where the
+                              objects sit in the art is TERRAIN_DECALS in
+                              js/data/terrain.js)
+  rivers.js                   Where each river runs and its shape, from the
+                              tile edges worldgen.js stored; landscape.js
+                              paints them into the ground (tuned in config's
+                              view.rivers, colors in TERRAIN_DECALS.river)
   render3d.js                 Experimental WebGL heightmap renderer, reads
                               the same gameState as render.js with no
                               engine changes -- currently disabled in the UI
+  battlefx.js                 Painted attacks, impacts, spells and deaths,
+                              all drawn in code (what each one looks like is
+                              data, in js/data/battle-fx.js)
   overlays.js                   Screen-space draw helpers + the shared
                                 event queue (combat anims, quips, floating
                                 text, HP bars, condition badges) both

@@ -6329,7 +6329,11 @@ window.GameEngine = window.GameEngine || {};
     // side of the caster tx falls on -- see combat.js's bombardBlastOffsets),
     // rather than one wide effect centered on the target -- "every square
     // where fireball resolved" gets its own flame, not a shared wash. See
-    // overlays.js's AREA_EFFECT_GLYPHS.fireball.
+    // data/battle-fx.js's SPELL_FX.fireball. The combat event is the bolt of
+    // fire on its way there; the blasts wait for it to land.
+    window.GameEngine.combat.recordCombatEvent({
+      ax: caster.x, ay: caster.y, atkUnit: caster, dx: tx, dy: ty, defUnit: null, attackFx: ["fire"],
+    });
     const { map } = gameState;
     for (const { dx, dy } of window.GameEngine.combat.bombardBlastOffsets(caster.x, tx)) {
       const x = tx + dx, y = ty + dy;
@@ -6490,14 +6494,10 @@ window.GameEngine = window.GameEngine || {};
       }
     }
     // Own attack-side visual: Bombardment never goes through the ordinary
-    // attack path (noOrdinaryAttack), so without this the Bombard would
-    // have no muzzle flash/travel glyph of its own at all -- only the
-    // impact bursts below. recordCombatEvent drives BOTH the existing
-    // generic traveling-attackChars glyph (already race/unit-agnostic) AND
-    // (via units.js's muzzleSmoke flag) the new directional smoke puff --
-    // see overlays.js's updateCombatAnims. defUnit: null since this is an
-    // area target, not a single unit -- same convention attackStructure/
-    // attackCity's own recordCombatEvent calls already use.
+    // attack path, so without this there would be no shot, only the impact
+    // bursts below. defUnit: null since this is an area target, not a single
+    // unit -- same convention attackStructure/attackCity's own
+    // recordCombatEvent calls already use.
     window.GameEngine.combat.recordCombatEvent({
       ax: caster.x, ay: caster.y, atkUnit: caster, dx: tx, dy: ty, defUnit: null,
     });
@@ -6677,7 +6677,7 @@ window.GameEngine = window.GameEngine || {};
       }
     }
     window.GameEngine.combat.recordCombatEvent({
-      ax: caster.x, ay: caster.y, atkUnit: caster, dx: tx, dy: ty, defUnit: null,
+      ax: caster.x, ay: caster.y, atkUnit: caster, dx: tx, dy: ty, defUnit: null, attackFx: ["breath"],
     });
     // Same bombardBlastOffsets(caster.x, tx) fix as performDwarfBombardment
     // above (2026-09-23) -- a hardcoded dx/dy:0..1 loop here would put the
@@ -6797,7 +6797,7 @@ window.GameEngine = window.GameEngine || {};
       }
     }
     window.GameEngine.combat.recordCombatEvent({
-      ax: caster.x, ay: caster.y, atkUnit: caster, dx: tx, dy: ty, defUnit: null,
+      ax: caster.x, ay: caster.y, atkUnit: caster, dx: tx, dy: ty, defUnit: null, attackFx: ["barrel"],
     });
     window.GameEngine.combat.spawnAreaEffect(tx, ty, 0, "fireball");
     window.SfxSystem.playAction(civ.raceId, caster.typeId, "barrel_bomb", tx, ty);
@@ -6946,7 +6946,7 @@ window.GameEngine = window.GameEngine || {};
       visionBonus: FLIGHT_VISION_BONUS,
     });
     // White falling-feather burst on the RECIPIENT's own tile (radius 0) --
-    // see overlays.js's AREA_EFFECT_GLYPHS.
+    // see data/battle-fx.js's SPELL_FX.
     window.GameEngine.combat.spawnAreaEffect(target.x, target.y, 0, "flight");
     caster.usedThisTurn = true;
     caster.currentMission = `Granted flight to ${describeUnit(target)} at (${target.x},${target.y})`;
@@ -7432,8 +7432,8 @@ window.GameEngine = window.GameEngine || {};
     window.GameEngine.turns.bankChannelStash(target, civ);
     target.channeling = null;
     window.GameEngine.combat.applyBefuddled(target, currentTurnNumber);
-    // Purple-grey swirl on the VICTIM's tile -- see overlays.js's
-    // AREA_EFFECT_GLYPHS.resource_heist.
+    // Purple-grey swirl on the VICTIM's tile -- see data/battle-fx.js's
+    // SPELL_FX.resource_heist.
     window.SfxSystem.playAction(civ.raceId, "trouble_maker", "resource_heist", target.x, target.y);
     window.GameEngine.combat.spawnAreaEffect(target.x, target.y, 0, "resource_heist");
     let spotted = false;
@@ -8244,7 +8244,7 @@ window.GameEngine = window.GameEngine || {};
       const hitX = target.x, hitY = target.y;
       const result = window.GameEngine.combat.resolveRound(unit, target, civs, combatContext);
       window.GameEngine.combat.recordCombatEvent({
-        ax: unit.x, ay: unit.y, atkUnit: unit, dx: hitX, dy: hitY, defUnit: target,
+        ax: unit.x, ay: unit.y, atkUnit: unit, dx: hitX, dy: hitY, defUnit: target, missed: result.fullMissed,
       });
       markCombatEngaged(civ);
       markCombatEngaged(defenderCiv);
@@ -8358,7 +8358,7 @@ window.GameEngine = window.GameEngine || {};
     target.hp = Math.min(target.maxHp, target.hp + healAmount);
     window.GameEngine.floatingText.spawnHealGain(target, target.hp - before);
     // Green drifting-leaf burst on the HEALED unit's own tile (radius 0) --
-    // see overlays.js's AREA_EFFECT_GLYPHS. sfx is keyed to "druid"
+    // see data/battle-fx.js's SPELL_FX. sfx is keyed to "druid"
     // regardless of caster.typeId -- it's the Druid's own magic even when
     // channeled through a mounted Shadowsteed (see describeUnit(caster) above).
     window.SfxSystem.playAction("elf", "druid", "heal", target.x, target.y); // the Druid's clip, even when an item grants the spell to another race
@@ -8658,7 +8658,7 @@ window.GameEngine = window.GameEngine || {};
     window.GameEngine.quips.maybeQuip(druid, civ, unitId === "raptor" ? "summon_raptor" : "summon_shadowsteed", gameState);
     window.SfxSystem.playAction(civ.raceId, "druid", unitId === "raptor" ? "summon_raptor" : "summon_shadowsteed", spawned.x, spawned.y);
     // Poof-of-magic burst on the newly-landed unit's tile -- see
-    // overlays.js's AREA_EFFECT_GLYPHS.summon.
+    // data/battle-fx.js's SPELL_FX.summon.
     window.GameEngine.combat.spawnAreaEffect(spawned.x, spawned.y, 0, "summon");
     return true;
   }
@@ -9074,7 +9074,7 @@ window.GameEngine = window.GameEngine || {};
     log.push(`Banish the Darkness: ${civ.id}'s Wanderer creates The Great Bonfire at (${spawned.x},${spawned.y})`);
     window.SfxSystem.playAction(civ.raceId, "wanderer", "create_great_bonfire", spawned.x, spawned.y);
     // Poof-of-magic burst on the newly-landed unit's tile -- see
-    // overlays.js's AREA_EFFECT_GLYPHS.summon.
+    // data/battle-fx.js's SPELL_FX.summon.
     window.GameEngine.combat.spawnAreaEffect(spawned.x, spawned.y, 0, "summon");
     return true;
   }
@@ -10218,6 +10218,7 @@ window.GameEngine = window.GameEngine || {};
     spawnRangedMissText(target, result);
     window.GameEngine.combat.recordCombatEvent({
       ax: monster.x, ay: monster.y, atkUnit: monster, dx: target.x, dy: target.y, defUnit: target,
+      missed: result.fullMissed,
     });
 
     // Each monster's own signature on-hit effect -- only relevant ones read
@@ -10862,7 +10863,7 @@ window.GameEngine = window.GameEngine || {};
     const hpFrac = unit.maxHp > 0 ? unit.hp / unit.maxHp : 1;
     window.SfxSystem.playAction(civ.raceId, unit.typeId, fromDruid ? "become_dire_bear" : "revert_to_druid", unit.x, unit.y);
     // Transform burst (2026-08-24): mirrors Undead's Raise Dead
-    // (spawnAreaEffect + overlays.js's AREA_EFFECT_COLORS/GLYPHS) -- a
+    // (spawnAreaEffect + data/battle-fx.js's SPELL_FX) -- a
     // visual cue was otherwise entirely missing for this swap.
     window.GameEngine.combat.spawnAreaEffect(unit.x, unit.y, 0, fromDruid ? "dire_bear_transform" : "druid_revert");
     unit.typeId = toTypeId;
@@ -11072,7 +11073,9 @@ window.GameEngine = window.GameEngine || {};
     };
     const hitX = target.x, hitY = target.y;
     const result = window.GameEngine.combat.resolveRound(unit, target, civs, combatContext);
-    window.GameEngine.combat.recordCombatEvent({ ax: unit.x, ay: unit.y, atkUnit: unit, dx: hitX, dy: hitY, defUnit: target });
+    window.GameEngine.combat.recordCombatEvent({
+      ax: unit.x, ay: unit.y, atkUnit: unit, dx: hitX, dy: hitY, defUnit: target, missed: result.fullMissed,
+    });
     markCombatEngaged(civ);
     markCombatEngaged(targetCiv);
     applyItemCombatEffects(unit, civ, target, targetCiv, result, gameState);
@@ -15055,7 +15058,7 @@ window.GameEngine = window.GameEngine || {};
       const result = window.GameEngine.combat.resolveRound(unit, bestTarget, civs, combatContext);
       window.GameEngine.combat.recordCombatEvent({
         ax: unit.x, ay: unit.y, atkUnit: unit,
-        dx: hitX, dy: hitY, defUnit: bestTarget,
+        dx: hitX, dy: hitY, defUnit: bestTarget, missed: result.fullMissed,
       });
       // Double Strike (see combat.js's resolveRound): the follow-up hit gets
       // its own animation, callout and attack sfx, so a second blow reads as
@@ -15069,7 +15072,7 @@ window.GameEngine = window.GameEngine || {};
         window.GameEngine.combat.recordCombatEvent({
           ax: unit.x, ay: unit.y, atkUnit: unit,
           dx: bestTarget.x, dy: bestTarget.y, defUnit: bestTarget,
-          delayMs: DOUBLE_STRIKE_FOLLOWUP_DELAY_MS,
+          delayMs: DOUBLE_STRIKE_FOLLOWUP_DELAY_MS, missed: result.doubleMissed,
         });
         window.SfxSystem.playAction(civ.raceId, unit.typeId, "attack", unit.x, unit.y, DOUBLE_STRIKE_FOLLOWUP_DELAY_MS);
       }
@@ -15822,7 +15825,6 @@ window.GameEngine = window.GameEngine || {};
   // Long Range Snipers) only fires its single best (highest-range) tier per
   // wall per turn -- an upgrade relationship, not a stack.
   const WALL_DEFENSE_FIRE_CHANCE = 0.5;
-  const WALL_DEFENSE_ATTACK_CHARS = ["➵", "➳"];
   // 2026-08-24: "long_range_snipers" (range 3, attack 2) was removed along
   // with its tech, replaced by Warden of the Trees -- which is NOT a tier.
   // Warden leaves range alone (Elf keeps Treetop Snipers' range 2) and
@@ -15948,7 +15950,7 @@ window.GameEngine = window.GameEngine || {};
         }
         combat.recordCombatEvent({
           ax: s.x, ay: s.y, atkUnit: { typeId: "wall_section" }, dx: target.x, dy: target.y, defUnit: target,
-          attackChars: WALL_DEFENSE_ATTACK_CHARS,
+          attackFx: ["arrow"],
         });
         log.push(`${label}: ${civ.id}'s wall at (${s.x},${s.y}) attacks ${targetCiv.id}'s ${describeUnit(target)} for ${dmg}`);
         if (target.hp <= 0) {
@@ -15975,7 +15977,6 @@ window.GameEngine = window.GameEngine || {};
   const MAGE_TOWER_FIRE_CHANCE = 0.75;
   const MAGE_TOWER_RANGE = 5;
   const MAGE_TOWER_ATTACK = 3;
-  const MAGE_TOWER_ATTACK_CHARS = ["✨", "☄"];
 
   /** Mage College tower fire: each of this civ's Mage College structures
    *  independently rolls MAGE_TOWER_FIRE_CHANCE, once per round, to strike
@@ -16015,7 +16016,7 @@ window.GameEngine = window.GameEngine || {};
         target.hp = Math.max(0, target.hp - dmg);
         window.GameEngine.combat.recordCombatEvent({
           ax: s.x, ay: s.y, atkUnit: { typeId: "wizard" }, dx: target.x, dy: target.y, defUnit: target,
-          attackChars: MAGE_TOWER_ATTACK_CHARS,
+          attackFx: ["arcane"],
         });
         log.push(`Mage Tower: ${civ.id}'s Mage College at (${s.x},${s.y}) attacks ${targetCiv.id}'s ${describeUnit(target)} for ${dmg}`);
         if (target.hp <= 0) {
@@ -16038,7 +16039,6 @@ window.GameEngine = window.GameEngine || {};
   const RUNEWALL_RANGE = 3;
   const RUNEWALL_ATTACK = 2;
   const RUNEWALL_FREEZE_CHANCE = 0.5;
-  const RUNEWALL_ATTACK_CHARS = ["❆", "❄"];
 
   /** Runewall fire: each of this civ's Runewall structures independently
    *  rolls RUNEWALL_FIRE_CHANCE, once per round, to strike the nearest enemy
@@ -16076,7 +16076,7 @@ window.GameEngine = window.GameEngine || {};
         target.hp = Math.max(0, target.hp - dmg);
         window.GameEngine.combat.recordCombatEvent({
           ax: s.x, ay: s.y, atkUnit: { typeId: "foehammer" }, dx: target.x, dy: target.y, defUnit: target,
-          attackChars: RUNEWALL_ATTACK_CHARS,
+          attackFx: ["ice"],
         });
         log.push(`Runewall: ${civ.id}'s Runewall at (${s.x},${s.y}) attacks ${targetCiv.id}'s ${describeUnit(target)} for ${dmg}`);
         if (target.hp > 0 && Math.random() < RUNEWALL_FREEZE_CHANCE) {
@@ -16172,8 +16172,8 @@ window.GameEngine = window.GameEngine || {};
    *  exceptions that used to filter civ.units directly -- both now route
    *  through here too, see the "Rouse the People"/structure-counter blocks
    *  below), so it's also the one place that needs to know how to play a
-   *  death sound and queue the smoke/skull cosmetic (2026-08-07, user-
-   *  directed -- see deathfx.js/overlays.js's drawDeathEffects). */
+   *  death sound and queue the death effect (2026-08-07, user-
+   *  directed -- see deathfx.js/battlefx.js's drawDeath). */
   // Orc Ancestral Dolmen ("Ancestral Rage"): when a unit whose HOME CITY
   // holds a Dolmen falls, nearby kin are roused to avenge it -- the fallen
   // are honored by being avenged, not resurrected. Timed condition, same
@@ -16208,7 +16208,9 @@ window.GameEngine = window.GameEngine || {};
     const civ = civs[deadUnit.civId];
     if (civ) {
       window.SfxSystem.playAction(civ.raceId, deadUnit.typeId, "death", deadUnit.x, deadUnit.y, DEATH_SFX_DELAY_MS);
-      window.GameEngine.deathFx.spawnDeathEffect(deadUnit.x, deadUnit.y);
+      const deathTile = currentGameStateRef && currentGameStateRef.map.tiles[deadUnit.y * currentGameStateRef.map.width + deadUnit.x];
+      window.GameEngine.deathFx.spawnDeathEffect(deadUnit, civ.raceId,
+        !!deathTile && window.GameData.TERRAIN[deathTile.terrain].isWater && !window.GameEngine.combat.isFlying(deadUnit));
       civ.units = civ.units.filter((u) => u !== deadUnit);
       // See WISP_DEATH_AVOIDANCE_RADIUS/isValidWispSummonTile: the next
       // Bog Witch summon steers clear of wherever this one fell.

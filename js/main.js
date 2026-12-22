@@ -2066,7 +2066,7 @@
     window.GameEngine.turns.refreshVisibility(gameState);
     updateMapSeedLabel();
     viewState = {
-      scrollX: 0, scrollY: 0, zoomLevel: 1.0, showInfluence: true, showGrid: true,
+      scrollX: 0, scrollY: 0, zoomLevel: 1.0, showInfluence: true, showGrid: window.GameConfig.view.mapStyle.gridOnByDefault,
       // Interface menu's "End Turn Reminders" checkbox -- gates
       // handleEndTurnClick's confirmEndTurn dialog entirely when off, a
       // non-persisted per-session setting (not part of the save file).
@@ -2180,7 +2180,7 @@
     for (const civ of Object.values(gameState.civs)) civ.isHuman = civ.id === humanCivId;
     updateMapSeedLabel();
     viewState = {
-      scrollX: 0, scrollY: 0, zoomLevel: 1.0, showInfluence: true, showGrid: true,
+      scrollX: 0, scrollY: 0, zoomLevel: 1.0, showInfluence: true, showGrid: window.GameConfig.view.mapStyle.gridOnByDefault,
       // Interface menu's "End Turn Reminders" checkbox -- gates
       // handleEndTurnClick's confirmEndTurn dialog entirely when off, a
       // non-persisted per-session setting (not part of the save file).
@@ -3439,7 +3439,7 @@
 
     for (const k of Object.keys(viewState)) delete viewState[k];
     Object.assign(viewState, {
-      scrollX: 0, scrollY: 0, zoomLevel: 1.0, showInfluence: true, showGrid: true,
+      scrollX: 0, scrollY: 0, zoomLevel: 1.0, showInfluence: true, showGrid: window.GameConfig.view.mapStyle.gridOnByDefault,
       // Interface menu's "End Turn Reminders" checkbox -- gates
       // handleEndTurnClick's confirmEndTurn dialog entirely when off, same
       // non-persisted per-session convention as

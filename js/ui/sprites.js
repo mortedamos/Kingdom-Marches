@@ -698,8 +698,8 @@ window.UI = window.UI || {};
     // these four, rather than pre-baking one image per combination.
     for (const part of ["cardinal", "diagonal", "hub"])
       critical.push(() => loadVariants(`road/${part}`, `assets/roads/road_${part}`));
-    // No river stubs: rivers are drawn procedurally now (curves through a
-    // jittered per-tile waypoint, see render.js drawRiverOverlay), so there
+    // No river stubs: rivers are painted into the ground in code (rivers.js,
+    // landscape.js), so there
     // is no river art to preload at all -- including for the Knowledge Base,
     // whose River entry runs the real draw path via overlayDraw.
     // Shoreline overlay stubs -- same layer/rotate-at-draw-time technique,
@@ -772,8 +772,17 @@ window.UI = window.UI || {};
     await Promise.allSettled(jobs);
   }
 
+  /** How many tile-sized boxes tall a unit is drawn: its type's cosmetic
+   *  `biggerPct` (see units.js), Much Room Mushroom (data/items.js
+   *  flags.grow), and a bit more for a unit carrying a UNIQUE item. */
+  function unitScale(unit) {
+    const items = window.GameEngine.items;
+    return 1 + (window.GameData.getUnit(unit.typeId).biggerPct || 0) + (items.itemFlag(unit, "grow") || 0)
+      + (items.hasUniqueItem(unit) ? window.GameConfig.view.legendaryUnitScale : 0);
+  }
+
   window.UI.sprites = {
     pick, pickDeterministic, pickUnit, pickBuilding, pickWallSegment, pickCityTier, currentFrame, preloadAll,
-    ensureUnitLoaded, ensureTerrainArtLoaded,
+    ensureUnitLoaded, ensureTerrainArtLoaded, unitScale,
   };
 })();

@@ -77,6 +77,9 @@
  *     documentation/cross-checking. Safe to edit freely; nothing breaks
  *     if it drifts out of sync with the actual tech tree (though it
  *     shouldn't).
+ *   - borderColor: cosmetic, map borders only (ui/mapstyle.js). A brighter
+ *     cousin of `color`, which is muted enough to vanish against the
+ *     terrain that race favors. Falls back to `color` when omitted.
  *   - color / citySymbol / label / identity / id: cosmetic only --
  *     consumed by the UI layer (render.js/sidebar.js) for civ-colored
  *     sprites/borders and display text, never by engine logic.
@@ -146,6 +149,7 @@ window.GameData.RACES = {
     label: "Human",
     identity: "The Arcane Crown",
     color: "#8e44ad",
+    borderColor: "#c266f0",
     citySymbol: "⌂",
 
     // Aggressiveness: flat value (0.0 - 1.0), used by ai.js threshold formula.
@@ -204,6 +208,7 @@ window.GameData.RACES = {
     label: "Elf",
     identity: "The Forest/Nature Specialist",
     color: "#3f8f5c",
+    borderColor: "#52e6a4",
     citySymbol: "♣",
 
     // Forest is the elves' racial terrain (movement/harvest/lore/defense, plus
@@ -234,6 +239,7 @@ window.GameData.RACES = {
     label: "Dwarf",
     identity: "The Underground/Highland Specialist",
     color: "#9a7b56",
+    borderColor: "#f0924a",
     citySymbol: "◆",
 
     // Hills movement + mountain tunneling are unlocked via the
@@ -262,6 +268,7 @@ window.GameData.RACES = {
     label: "Orc",
     identity: "The Raider Economy",
     color: "#7a2e2e",
+    borderColor: "#e5483d",
     citySymbol: "✖",
 
     aggressiveness: 0.9,
@@ -292,6 +299,7 @@ window.GameData.RACES = {
     label: "Undead",
     identity: "The Relentless Occupier",
     color: "#5b5470",
+    borderColor: "#a79be0",
     citySymbol: "✝",
 
     noUpkeep: true,       // units never cost ongoing Coin/Harvest upkeep
@@ -322,6 +330,7 @@ window.GameData.RACES = {
     label: "Halfellow",
     identity: "The Homesteader",
     color: "#c9a857",
+    borderColor: "#ffdd66",
     citySymbol: "♥",
 
     // Influence-per-population is derived from industriousness alone --

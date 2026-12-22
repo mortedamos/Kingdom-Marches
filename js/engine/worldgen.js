@@ -89,9 +89,7 @@ window.GameEngine = window.GameEngine || {};
   // densities, and those values are what the game's yields and AI
   // settle-scoring were tuned against -- every one here is the measured
   // output of the pre-2026-09-09 generator on that world type (12 seeds
-  // each), so replacing its river-COUNT target with a share target holds
-  // each type exactly where it was. See generateRivers for why a count
-  // target stopped working once courses started meandering. islands' near-
+  // each), and both generators since have been held to them. islands' near-
   // zero value is not a design statement so much as a preserved artifact:
   // its landmasses are small enough that the old floor(tiles / 150) count
   // was almost always 0, and deliberately giving islands rivers is a design
@@ -311,7 +309,7 @@ window.GameEngine = window.GameEngine || {};
           /** Downstream cardinal edge, set by generateRivers on river tiles
            *  only -- drives the 2D flow animation. Null on every dry tile,
            *  and absent entirely from saves made before 2026-09-09 (see
-           *  render.js riverFlowDir for the fallback). */
+           *  rivers.js findLinks for how it is drawn without). */
           riverFlowTo: null,
           isRuin: false, landmassId: -1,
           isCave: false, caveLinkX: -1, caveLinkY: -1,
@@ -362,7 +360,7 @@ window.GameEngine = window.GameEngine || {};
     placeResources(tiles, width, height, rng, landmasses);
 
     // --- Step 7: rivers ---
-    generateRivers(tiles, width, height, rng, landmasses, elevArr, seed,
+    generateRivers(tiles, width, height, landmasses, elevArr, seed,
       typeConfig.riverTileShare ?? WORLD_TYPE_CONFIG.continent.riverTileShare);
 
     // --- Ruins (guaranteed minimum per landmass, land-only, never on water) ---
@@ -631,202 +629,340 @@ window.GameEngine = window.GameEngine || {};
 
   /** The four cardinal steps a river may take, as
    *  [dx, dy, edgeOnThisTile, edgeOnTheNeighbor]. Rivers never flow
-   *  diagonally -- `hasRiver` has no diagonal slots, and neither renderer
-   *  knows how to draw one. */
+   *  diagonally -- `hasRiver` has no diagonal slots. (rivers.js draws a
+   *  staircase of steps as the diagonal it stands for.) */
   const RIVER_DIRS = [
     [0, -1, "n", "s"], [0, 1, "s", "n"],
     [1, 0, "e", "w"], [-1, 0, "w", "e"],
   ];
 
-  /** Weighted pick over scored candidates, softmax at `temperature`.
-   *  Deliberately not an arg-max: the old walk took the best-scoring
-   *  neighbor outright, and since its scores were a six-value terrain
-   *  lookup that tied across every flat tile on the map, "best" collapsed
-   *  into "last one tested" -- a fixed compass direction. Sampling instead
-   *  of maximizing is what removes that bias even where the terrain really
-   *  is flat. Scores are shifted by their own max before exponentiating,
-   *  the standard guard against exp() overflowing on a small temperature. */
-  function softmaxPick(candidates, rng, temperature) {
-    let maxScore = -Infinity;
-    for (const c of candidates) if (c.score > maxScore) maxScore = c.score;
-    let total = 0;
-    for (const c of candidates) {
-      c.weight = Math.exp((c.score - maxScore) / temperature);
-      total += c.weight;
-    }
-    let r = rng() * total;
-    for (const c of candidates) {
-      r -= c.weight;
-      if (r <= 0) return c;
-    }
-    return candidates[candidates.length - 1]; // float drift only
-  }
-
   /**
-   * Walks one river from `start`, returning the ordered list of steps it
-   * would take -- but stamping nothing. Separating the walk from the stamp
-   * is what lets the caller reject a course before it reaches the map: a
-   * sampled, meandering walk strands itself in a local basin far more often
-   * than the old straight one did, and an eight-tile stub that stops in the
-   * middle of a plain reads as a mistake rather than as a river.
+   * RIVERS COME FROM THE HEIGHT MAP (2026-12-22, user-directed: "they dont
+   * look like real rivers"). Every tile sheds rain, the rain runs downhill to
+   * the sea, and a river is simply where enough of it has come together. That
+   * one rule gives what the walks used before never could: streams join and
+   * never split again, there are no loops, and a river only grows on its way
+   * down.
+   *
+   * (Until then each river was a separate random walk that only leaned
+   * downhill and took no notice of the others. Measured on 16 maps: 31% of
+   * its steps climbed, and a map had 18-29 places where a river divided and
+   * 9-15 closed loops.)
+   *
+   * Steps, all on the elevation the terrain itself was made from:
+   *   1. drainLand     which neighbor each tile's water leaves by
+   *   2. gatherRain    how much water passes through each tile
+   *   3. joinNeighbors streams running side by side become one
+   *   4. bendStraights long straight reaches get a bend
+   *   5. pickRivers    the wettest tiles, until the map has its share
+   * Draws nothing from the shared rng: everything follows from the heights.
    */
-  function walkRiver(start, tiles, width, height, rng, elevArr, meanderNoise, CFG) {
-    const path = [];
-    const visited = new Set();
-    let cur = start;
-    // Heading of the previous step, for the inertia term. (0,0) matches no
-    // direction, so a spring picks its first heading on terrain alone.
-    let prevDx = 0, prevDy = 0;
-    let uphillLeft = CFG.uphillBudget;
-    let reachedSea = false;
-    for (let steps = 0; steps < CFG.maxSteps; steps++) {
-      visited.add(cur);
-      const cx = cur % width, cy = Math.floor(cur / width);
-      if (TERRAIN[tiles[cur].terrain].isWater) { reachedSea = true; break; }
-      const elevHere = elevArr[cur];
-
-      const candidates = [];
-      for (const [dx, dy, edgeHere, edgeThere] of RIVER_DIRS) {
-        const nx = cx + dx, ny = cy + dy;
-        if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
-        const nIdx = ny * width + nx;
-        if (visited.has(nIdx)) continue;
-        // Drop is measured against THIS tile, which the original never did
-        // -- it only ever compared candidates to each other, so a "downhill"
-        // river would happily climb into mountains whenever that was the
-        // least-bad option available.
-        const drop = elevHere - elevArr[nIdx];
-        // Two separate uphill guards, because a step count alone cannot tell
-        // escaping a shallow noise dimple from walking up a hillside --
-        // maxStepRise caps how steep any one climb may be, uphillBudget how
-        // much total climbing a whole course may do.
-        if (drop < -CFG.maxStepRise) continue;
-        if (drop < 0 && -drop > uphillLeft) continue;
-        const score = drop
-          + (dx === prevDx && dy === prevDy ? CFG.inertia : 0)
-          + CFG.meanderWeight * meanderNoise(nx, ny, CFG.meanderScale, 2, 0.55);
-        candidates.push({ idx: nIdx, edgeHere, edgeThere, dx, dy, drop, score });
-      }
-      if (!candidates.length) break; // local basin, course ends here
-
-      const best = softmaxPick(candidates, rng, CFG.temperature);
-      if (best.drop < 0) uphillLeft += best.drop;
-      path.push({ from: cur, to: best.idx, edgeHere: best.edgeHere, edgeThere: best.edgeThere });
-      prevDx = best.dx;
-      prevDy = best.dy;
-      cur = best.idx;
-    }
-    return { path, reachedSea };
-  }
-
-  /** Stamps a walked course onto the tiles, returning how many tiles it
-   *  NEWLY flagged -- tiles an earlier river already flagged do not count,
-   *  which is what keeps the caller's tile-share target honest where two
-   *  courses meet. */
-  function stampRiver(path, tiles) {
-    let added = 0;
-    const dry = (t) => !(t.hasRiver.n || t.hasRiver.s || t.hasRiver.e || t.hasRiver.w);
-    for (const step of path) {
-      const t = tiles[step.from];
-      if (dry(t)) added++;
-      t.hasRiver[step.edgeHere] = true;
-      // Downstream heading, for the 2D renderer's flow animation (see
-      // render.js's riverGeometry). One field per tile is enough: a tile has
-      // exactly one outflow, whatever else drains into it.
-      t.riverFlowTo = step.edgeHere;
-      // Stamp the edge on the tile the river is flowing INTO -- unless that
-      // tile is already water (coast/ocean). Water tiles are already
-      // rendered as water; painting a river-mouth overlay onto one would be
-      // redundant clutter on top of already-blue tiles. The land tile just
-      // above still gets its own edge marked (from the lines above), so the
-      // river visually still runs right up to the coastline, it just does
-      // not paint anything on the water side.
-      const nt = tiles[step.to];
-      if (!TERRAIN[nt.terrain].isWater) {
-        if (dry(nt)) added++;
-        nt.hasRiver[step.edgeThere] = true;
-      }
-    }
-    return added;
-  }
-
-  /**
-   * Downhill-flow river generation. Picks high ground (Hills/Mountains) as
-   * sources and walks to the sea, scoring each candidate step by
-   *
-   *     real elevation drop  +  inertia (continues heading)  +  meander noise
-   *
-   * and sampling among them (softmaxPick) rather than taking the best.
-   *
-   * What this replaced, and why (2026-09-09, user-directed: "rivers are very
-   * square... turn at 90 degree angles, do not appear to meander"): the
-   * original walk scored neighbors with elevationRank(), a six-value lookup
-   * keyed off TERRAIN TYPE, in which plains/forest/desert/tundra all
-   * returned 3. Across a continent's flat interior every candidate therefore
-   * tied, and the tie-break -- `<=` against the running best, with the
-   * direction list ordered n,s,e,w -- handed every tie to WEST. `rng` was
-   * used only to choose the source tile; the walk itself had no randomness
-   * in it at all. Measured on the old code across ten seeds, the longest
-   * dead-straight east-west run averaged 21.7 tiles and peaked at 38 on a
-   * 56-wide map: rivers crossing two thirds of the world in a ruler line and
-   * then turning a hard corner. The renderer's right-angle stubs took the
-   * blame for "square rivers", but half of it was here. The same measurement
-   * after this change is 6.0 average, 8 peak.
-   *
-   * The fix is mostly just using the height field that already existed.
-   * `elevArr` is continuous noise the rest of generateMap computes anyway,
-   * it simply was never passed in; steepest descent on a smooth field curves
-   * on its own. Inertia then stops the remaining ties from zigzagging, and
-   * the meander term lets a course wander off the locally-steepest line the
-   * way a real one does.
-   */
-  function generateRivers(tiles, width, height, rng, landmasses, elevArr, seed, tileShare) {
+  function generateRivers(tiles, width, height, landmasses, elevArr, seed, tileShare) {
     const CFG = window.GameConfig.world.rivers;
-    // Meander field on its own RNG stream, NOT the shared `rng`. Two reasons,
-    // both about not disturbing anything else: makeValueNoise burns 65536
-    // rng() calls building its gradient grid, and placeRuins/placeCaves draw
-    // from the shared stream after this function returns -- so sourcing those
-    // calls from `rng` would shift every existing seed's ruins and caves for
-    // a change that has nothing to do with either. Terrain is already safe
-    // (it is generated before this point), but an isolated sub-stream keeps
-    // ruins and caves identical per seed too, leaving rivers as the only
-    // thing this work changes about any given map.
-    const meanderNoise = makeValueNoise(makeRng((seed ^ 0x9e3779b9) >>> 0));
-
+    const land = { tiles, width, height, elev: elevArr, CFG, rough: makeRng((seed ^ 0x9e3779b9) >>> 0) };
+    drainLand(land);
+    gatherRain(land);
+    // Target a SHARE OF LAND TILES, not a river count: river tiles pay
+    // RIVER_YIELD_BONUS and AI settle-scoring rewards them, so how many there
+    // are is a balance matter. See WORLD_TYPE_CONFIG's riverTileShare. What one
+    // landmass is too small to use is carried to the next.
+    let owed = 0;
     for (const group of landmasses) {
-      // Target a SHARE OF LAND TILES, not a river count. The original
-      // targeted a count (floor(landTiles / 150)) and capped each course at
-      // 40 steps, which held the amount of river on a map roughly steady --
-      // but only because every course ran dead straight and so had about the
-      // same length. Meandering courses vary in length by world type, and on
-      // noWater there is no sea to end them at all, so a count dial now lets
-      // the total drift with it: measured, a count target tuned to hold
-      // continent steady pushed noWater up 49% and normal up 29%. River
-      // tiles pay RIVER_YIELD_BONUS and AI settle-scoring rewards them, so
-      // that drift is a balance change rather than a cosmetic one. Targeting
-      // the share directly makes course length and total river independent
-      // knobs, and holds every world type at its historical value by
-      // construction. See WORLD_TYPE_CONFIG's riverTileShare.
-      const target = Math.round(group.length * tileShare);
-      if (target <= 0) continue;
-      const sources = group.filter((idx) => {
-        const t = tiles[idx];
-        return t.terrain === "hills" || t.terrain === "mountains";
-      });
-      let flagged = 0;
-      // Spliced, not just sampled: the original left used sources in the
-      // pool, so on a landmass with few hills the same spring could seed two
-      // rivers that then ran the same course. Splicing also bounds this loop.
-      while (flagged < target && sources.length > 0) {
-        const start = sources.splice(Math.floor(rng() * sources.length), 1)[0];
-        const walked = walkRiver(start, tiles, width, height, rng, elevArr, meanderNoise, CFG);
-        // Reject stubs. A course that neither reached the sea nor covered
-        // any real distance is a walk that boxed itself in after a few
-        // steps; stamping it leaves a disconnected fragment on the map.
-        if (!walked.path.length) continue;
-        if (!walked.reachedSea && walked.path.length < CFG.minLength) continue;
-        flagged += stampRiver(walked.path, tiles);
+      owed += group.length * tileShare;
+      if (Math.round(owed) < CFG.minLength) continue;
+      let wet = pickRivers(land, group, Math.round(owed));
+      for (let pass = 0; pass < 12 && joinNeighbors(land, wet); pass++) {
+        gatherRain(land);
+        wet = pickRivers(land, group, Math.round(owed));
       }
+      if (bendStraights(land, wet)) {
+        gatherRain(land);
+        wet = pickRivers(land, group, Math.round(owed));
+      }
+      owed -= wet.size;
+      stampRivers(land, wet);
+    }
+  }
+
+  /** Calls visit(neighborIndex, direction) for a tile's neighbors on the map. */
+  function eachRiverStep(land, i, visit) {
+    const x = i % land.width, y = Math.floor(i / land.width);
+    for (const dir of RIVER_DIRS) {
+      const nx = x + dir[0], ny = y + dir[1];
+      if (nx >= 0 && nx < land.width && ny >= 0 && ny < land.height) visit(ny * land.width + nx, dir);
+    }
+  }
+
+  /** Where the water ends up: the sea. Small lakes don't count, they fill and
+   *  spill onward, so a river can run into one and out the other side. A world
+   *  with no sea at all drains to its lowest hollows instead. */
+  function findSinks(land) {
+    const { tiles, elev, CFG } = land;
+    const isWater = (i) => TERRAIN[tiles[i].terrain].isWater;
+    const seen = new Uint8Array(tiles.length), bodies = [];
+    for (let i = 0; i < tiles.length; i++) {
+      if (seen[i] || !isWater(i)) continue;
+      const body = [i];
+      seen[i] = 1;
+      for (let k = 0; k < body.length; k++) {
+        eachRiverStep(land, body[k], (n) => { if (!seen[n] && isWater(n)) { seen[n] = 1; body.push(n); } });
+      }
+      bodies.push(body);
+    }
+    if (bodies.length) {
+      bodies.sort((a, b) => b.length - a.length);
+      return bodies.filter((body, k) => k === 0 || body.length > CFG.lakeTiles).flat();
+    }
+    const lows = [];
+    for (const i of Array.from(elev.keys()).sort((a, b) => elev[a] - elev[b])) {
+      if (lows.length >= Math.max(1, Math.round(elev.length / CFG.basinTiles))) break;
+      const x = i % land.width, y = Math.floor(i / land.width);
+      const gap = Math.sqrt(CFG.basinTiles) * 0.7;
+      if (lows.every((j) => Math.hypot(j % land.width - x, Math.floor(j / land.width) - y) >= gap)) lows.push(i);
+    }
+    return lows;
+  }
+
+  /** The heights as the water sees them: with a rim around the map, as a river
+   *  running along the edge of the world looks like a mistake. */
+  function riverGround(land) {
+    const { elev, width, height } = land;
+    return Float64Array.from(elev, (h, i) => {
+      const x = i % width, y = Math.floor(i / width);
+      return x === 0 || y === 0 || x === width - 1 || y === height - 1 ? h + 0.1 : h;
+    });
+  }
+
+  /**
+   * Fills `land.down` with the neighbor each tile's water runs to (-1 for a
+   * sink). Works inland from the sinks, giving every tile the way to the sea
+   * that climbs least (Dijkstra's algorithm).
+   *
+   * Some climbing is left because the heights are noise: they are full of
+   * hollows with no way out, which real water would have filled with silt or
+   * cut an outlet for long ago.
+   */
+  function drainLand(land) {
+    const { elev, CFG, rough } = land;
+    const n = elev.length;
+    const ground = land.ground = riverGround(land);
+    // Uneven going, now and then much worse than usual. Without it the cheapest
+    // way over even ground is a ruler line.
+    const toll = Float64Array.from(elev, () => CFG.stepToll + Math.pow(rough(), 4) * CFG.wander);
+    const cost = new Float64Array(n).fill(Infinity), done = new Uint8Array(n);
+    land.down = new Int32Array(n).fill(-1);
+    const heap = []; // [cost, tile], smallest first
+    const push = (item) => {
+      let k = heap.push(item) - 1;
+      while (k > 0) {
+        const up = (k - 1) >> 1;
+        if (heap[up][0] <= heap[k][0]) break;
+        [heap[up], heap[k]] = [heap[k], heap[up]];
+        k = up;
+      }
+    };
+    const pop = () => {
+      const top = heap[0], last = heap.pop();
+      if (heap.length) {
+        heap[0] = last;
+        for (let k = 0; ;) {
+          let kid = 2 * k + 1;
+          if (kid >= heap.length) break;
+          if (kid + 1 < heap.length && heap[kid + 1][0] < heap[kid][0]) kid++;
+          if (heap[k][0] <= heap[kid][0]) break;
+          [heap[k], heap[kid]] = [heap[kid], heap[k]];
+          k = kid;
+        }
+      }
+      return top;
+    };
+    for (const i of findSinks(land)) { cost[i] = 0; push([0, i]); }
+    while (heap.length) {
+      const [at, i] = pop();
+      if (done[i]) continue;
+      done[i] = 1;
+      eachRiverStep(land, i, (j) => {
+        const c = at + Math.max(0, ground[i] - ground[j]) + toll[j];
+        if (done[j] || c >= cost[j]) return;
+        cost[j] = c;
+        land.down[j] = i;
+        push([c, j]);
+      });
+    }
+    // Any neighbor the sea is cheaper to reach from will do as the way down.
+    // Always taking the best one would send water along the same axis for as
+    // long as a slope leans that way at all, and then around a hard corner.
+    // Choosing among them by how far each drops follows the slope's real
+    // direction instead, as a staircase. On the shore there is no choice: a
+    // river that has reached the sea ends there and doesn't run along it.
+    for (let i = 0; i < n; i++) {
+      if (land.down[i] < 0) continue;
+      let ways = [], total = 0, shore = -1;
+      eachRiverStep(land, i, (j) => {
+        if (cost[j] === 0) shore = j;
+        const drop = ground[i] - ground[j];
+        if (cost[j] >= cost[i] || (drop <= 0 && j !== land.down[i])) return;
+        const w = Math.pow(Math.max(drop, 0.0005), CFG.steepness);
+        ways.push([j, w]);
+        total += w;
+      });
+      if (shore >= 0) ways = [[shore, total]];
+      let r = rough() * total;
+      for (const [j, w] of ways) { land.down[i] = j; r -= w; if (r <= 0) break; }
+    }
+  }
+
+  /** Fills `land.flow` with the rain that falls on a tile and everything
+   *  uphill of it. */
+  function gatherRain(land) {
+    const { tiles, down, CFG } = land;
+    land.flow = Float64Array.from(tiles, (t) => CFG.rain[t.terrain] ?? 1);
+    const feeders = new Int32Array(tiles.length);
+    for (const to of down) if (to >= 0) feeders[to]++;
+    const ready = [];
+    feeders.forEach((count, i) => { if (!count) ready.push(i); });
+    for (let k = 0; k < ready.length; k++) {
+      const to = down[ready[k]];
+      if (to < 0) continue;
+      land.flow[to] += land.flow[ready[k]];
+      if (--feeders[to] === 0) ready.push(to);
+    }
+  }
+
+  /** The tiles of a landmass that carry a river: those with the most water,
+   *  as many as come closest to `target` once stubs are left out. */
+  function pickRivers(land, group, target) {
+    const byFlow = group.slice().sort((a, b) => land.flow[b] - land.flow[a]);
+    let best = new Set(), miss = target;
+    for (let count = target; count <= byFlow.length; count += Math.max(1, Math.round(target * 0.03))) {
+      const wet = withoutStubs(land, new Set(byFlow.slice(0, count)));
+      if (Math.abs(wet.size - target) < miss) { miss = Math.abs(wet.size - target); best = wet; }
+      if (wet.size >= target) break;
+    }
+    return best;
+  }
+
+  /** Drops headwaters shorter than CFG.minLength, which read as a mistake
+   *  rather than as a stream. Every river tile's way down is in `wet` too, or
+   *  is water. */
+  function withoutStubs(land, wet) {
+    const { down, flow, CFG } = land;
+    const feeders = new Map();
+    for (const i of wet) if (wet.has(down[i])) feeders.set(down[i], [...(feeders.get(down[i]) || []), i]);
+    // Up every river from its mouth, keeping to the bigger arm at each fork.
+    // What is left over is an arm of its own.
+    const keep = new Set();
+    const climb = (mouth) => {
+      const arm = [mouth], forks = [];
+      for (let at = mouth; feeders.has(at);) {
+        const [main, ...rest] = feeders.get(at).sort((a, b) => flow[b] - flow[a]);
+        forks.push(...rest);
+        arm.push(main);
+        at = main;
+      }
+      if (arm.length < CFG.minLength) return;
+      arm.forEach((i) => keep.add(i));
+      forks.forEach(climb);
+    };
+    for (const i of wet) if (!wet.has(down[i])) climb(i);
+    return keep;
+  }
+
+  /**
+   * Two rivers on neighboring tiles would run side by side like a pair of
+   * rails, and one that turns back on itself would touch its own course. Where
+   * that happens the smaller one is sent straight across. Returns whether
+   * anything changed.
+   */
+  function joinNeighbors(land, wet) {
+    const { down, flow, ground, CFG } = land;
+    let changed = false;
+    for (const i of [...wet].sort((a, b) => flow[a] - flow[b])) {
+      let to = -1;
+      eachRiverStep(land, i, (j) => {
+        if (!wet.has(j) || j === down[i] || down[j] === i || flow[j] <= flow[i]) return;
+        if (ground[j] > ground[i] + CFG.joinRise) return; // no running up a slope
+        if (to < 0 || flow[j] > flow[to]) to = j;
+      });
+      if (to < 0) continue;
+      let at = to;
+      while (at >= 0 && at !== i) at = down[at];
+      if (at === i) continue; // would run in a circle
+      down[i] = to;
+      changed = true;
+    }
+    return changed;
+  }
+
+  /**
+   * Gives every straight reach longer than CFG.longestReach a bend: a few of
+   * its tiles move over by one, to whichever side lies lower, then to the other
+   * side on the next bend. The heights come from noise on a square lattice, so
+   * valleys do lie along straight lines for longer than any real one would.
+   * Returns whether anything changed.
+   */
+  function bendStraights(land, wet) {
+    const { tiles, down, flow, ground, width, CFG, rough } = land;
+    const count = tiles.length;
+    let changed = false;
+    // Free to take: dry land with no river next to it but the one being bent.
+    const isFree = (i, reach) => {
+      if (i < 0 || i >= count || wet.has(i) || TERRAIN[tiles[i].terrain].isWater) return false;
+      let free = true;
+      eachRiverStep(land, i, (j) => { if (wet.has(j) && !reach.includes(j)) free = false; });
+      return free;
+    };
+    for (const start of [...wet].sort((a, b) => flow[a] - flow[b])) {
+      const step = down[start] - start;
+      if (down[start] < 0 || !wet.has(start)) continue;
+      const reach = [start];
+      for (let at = down[start]; wet.has(at) && at - reach[reach.length - 1] === step; at = down[at]) reach.push(at);
+      if (reach.length <= CFG.longestReach) continue;
+      const across = Math.abs(step) === 1 ? width : 1;
+      let from = 1 + Math.floor(rough() * 2), side = 0;
+      while (from + 3 < reach.length) {
+        const long = 2 + Math.floor(rough() * 2); // tiles that move over, besides the two that lead there and back
+        const part = reach.slice(from, from + long);
+        const height = (s) => part.reduce((sum, i) => sum + (ground[i + s * across] ?? Infinity), 0);
+        const first = side ? -side : height(1) < height(-1) ? 1 : -1;
+        const pick = [first, -first].find((s) => height(s) <= height(0) + CFG.joinRise * long && part.every((i) => {
+          const j = i + s * across;
+          // Not around the edge of the map, onto the next row.
+          return isFree(j, reach) && (across !== 1 || Math.floor(j / width) === Math.floor(i / width));
+        }));
+        if (!pick) { from++; continue; }
+        const moved = part.map((i) => i + pick * across);
+        down[part[0]] = moved[0];
+        moved.forEach((i, k) => {
+          down[i] = k + 1 < moved.length ? moved[k + 1] : part[part.length - 1];
+          wet.add(i);
+        });
+        part.slice(1, -1).forEach((i) => wet.delete(i));
+        side = pick;
+        changed = true;
+        from += long + 1 + Math.floor(rough() * 2);
+      }
+    }
+    return changed;
+  }
+
+  /** Writes the picked rivers onto the tiles. */
+  function stampRivers(land, wet) {
+    const { tiles, down } = land;
+    for (const i of wet) {
+      eachRiverStep(land, i, (j, [, , here, there]) => {
+        const t = tiles[i], nt = tiles[j];
+        if (down[i] === j) {
+          t.hasRiver[here] = true;
+          // Downstream heading, for the renderers. One field per tile is
+          // enough: a tile has exactly one outflow, whatever drains into it.
+          t.riverFlowTo = here;
+          // Water tiles never carry a river: they are water already.
+          if (wet.has(j)) nt.hasRiver[there] = true;
+        } else if (down[j] === i && TERRAIN[nt.terrain].isWater) {
+          t.hasRiver[here] = true; // out of a lake
+        }
+      });
     }
   }
 

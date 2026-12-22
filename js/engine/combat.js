@@ -51,7 +51,9 @@ window.GameEngine = window.GameEngine || {};
 
   /** Records one real (board) attack for the UI to animate. `atkUnit` is
    *  always a live unit; `defUnit` is the defending unit, or null when the
-   *  target is a city/structure (dx/dy then point at its tile instead). */
+   *  target is a city/structure (dx/dy then point at its tile instead).
+   *  Optional: `delayMs`; `missed` when nothing connected; `attackFx`, the
+   *  looks to pick from (data/battle-fx.js) instead of the unit's own. */
   function recordCombatEvent(evt) {
     pendingCombatEvents.push(evt);
     // Story engine (js/engine/story.js): who fought whom, as plain civ ids
@@ -76,8 +78,8 @@ window.GameEngine = window.GameEngine || {};
    *  Dancer's Whirlwind Strike/Blade Storm sweep and Human Wizard's Fireball
    *  splash both cover an AREA rather than a single attacker/defender pair,
    *  so the usual attack-slash animation alone doesn't show a player which
-   *  tiles were actually caught in it. `kind` picks the highlight's color in
-   *  render.js, same convention as floatingtext.js's `kind`. */
+   *  tiles were actually caught in it. `kind` picks the look in
+   *  data/battle-fx.js's SPELL_FX, same convention as floatingtext.js's `kind`. */
   let pendingAreaEffectEvents = [];
 
   function spawnAreaEffect(x, y, radius, kind = "default") {

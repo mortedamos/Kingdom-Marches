@@ -1395,9 +1395,9 @@ window.UI = window.UI || {};
     featureEntries.push({
       key: "river", label: "River", kind: "Tile Feature",
       // overlayDraw, not spriteKey: rivers are drawn procedurally now (see
-      // render.js drawRiverOverlay), so there is no river PNG left to
+      // rivers.js), so there is no river PNG left to
       // preview. Running the real draw path keeps this swatch honest.
-      overlayDraw: (ctx, size) => window.UI.render.drawRiverPreview(ctx, size),
+      overlayDraw: (ctx, size) => window.UI.rivers.drawPreview(ctx, size),
       baseTerrain: "plains",
       rows: [
         ["Tile Bonus", yieldLabelHtml(window.GameData.RIVER_YIELD_BONUS) || "None"],
