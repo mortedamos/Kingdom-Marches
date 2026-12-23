@@ -63,11 +63,11 @@ window.GameConfig = {
   // stamp, and the only cost of forgetting is being told the wrong thing.
   build: {
     /** Local date this build was cut, YYYY-MM-DD. */
-    date: "2026-12-22",
+    date: "2026-12-23",
     /** Local time this build was cut, 24-hour HH:MM. */
-    time: "09:33",
+    time: "02:12",
     /** Monotonic build counter -- increment it, don't recompute it. */
-    number: 349,
+    number: 350,
   },
 
   // =========================================================================
@@ -1212,6 +1212,24 @@ window.GameConfig = {
      *  render.js's MOVE_STEP_MIN_MS keeps that compression from collapsing
      *  the walk into an invisible blur. */
     moveAnimMaxMs: 1500,
+
+    /** Units with drawn-out animation (js/ui/unitanim.js plays them; which
+     *  ones is js/data/unit-animations.js). They walk at the pace their
+     *  drawings were made for, about 0.8 s a tile, instead of the three
+     *  settings above. */
+    unitAnimation: {
+      /** false brings the old pictures and movement back for every unit. */
+      enabled: true,
+      /** Only one picture of each unit has been animated so far. true gives a
+       *  unit that one whenever it fits its gender; false picks among all of
+       *  them as before, and the others stay as they were. */
+      preferAnimated: true,
+      /** Longest a whole walk may take. A longer march speeds up to fit. */
+      moveMaxMs: 2400,
+      /** Longest the other kingdoms' turn waits for a walk or a blow the
+       *  player can see. */
+      turnHoldMs: 4000,
+    },
 
     /**
      * MAP STYLE -- the whole-map layers in js/ui/mapstyle.js (2026-12-21,

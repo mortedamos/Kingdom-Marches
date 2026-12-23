@@ -43,6 +43,9 @@ js/data/                  PURE DATA -- no logic.
                                     Flying), not a role/counter triangle
   battle-fx.js                      What attacks, spells and deaths look like;
                                     units name theirs as attackFx, deathFx
+  unit-animations.js                  Where every drawing of the animated units
+                                      sits in its sheet (generated; the sheets
+                                      are in assets/units/animated/)
   buildings.js                        Building data -- structures are placed
                                       on tiles adjacent to a city, not
                                       "inside" it, and can be attacked
@@ -149,6 +152,12 @@ js/ui/
   battlefx.js                 Painted attacks, impacts, spells and deaths,
                               all drawn in code (what each one looks like is
                               data, in js/data/battle-fx.js)
+  unitanim.js                 Plays the units that have drawn-out animation
+                              (walk, two attacks, hit, death): which drawing
+                              to show, where the unit stands, and when a blow
+                              is seen to land (tuned in config's
+                              view.unitAnimation). Other units keep their
+                              idle frames
   overlays.js                   Screen-space draw helpers + the shared
                                 event queue (combat anims, quips, floating
                                 text, HP bars, condition badges) both

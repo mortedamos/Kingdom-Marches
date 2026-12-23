@@ -175,15 +175,18 @@ window.UI = window.UI || {};
    *   patch    how much of h, up from that row, is ground painted with it
    *   contact  false for no dark patch at the foot
    *   alpha    for something fading out
+   *   cut      an outline somebody else made, used instead of image and f:
+   *            { canvas, x, y, w, h, margin, base }, see unitanim.js
+   *   flip     draw it the other way round (`base` is already as drawn)
    */
-  function upright(image, f, x, y, w, h, { foot, patch = 0, contact = true, alpha = 1 } = {}) {
+  function upright(image, f, x, y, w, h, { foot, patch = 0, contact = true, alpha = 1, cut, flip } = {}) {
     if (!on || alpha <= 0 || offScreen(x, y, w, h)) return;
-    const o = outlineOf(image, f);
+    const o = cut || outlineOf(image, f), margin = cut ? cut.margin : MARGIN;
     const up = foot === undefined ? o.foot + patch : foot;
     const footY = y + h * (1 - up);
     const { rise, maxLength, contactSize } = cfg();
     pen.globalAlpha = alpha;
-    const base = contact && baseOf(o, up);
+    const base = contact && (cut ? cut.base : baseOf(o, up));
     if (base) {
       const half = (base[1] - base[0]) * w / 2 * contactSize;
       drawSpot(x + (base[0] + base[1]) / 2 * w + half * 0.12, footY, half, Math.min(half * 0.36, tile * 0.13));
@@ -193,10 +196,11 @@ window.UI = window.UI || {};
     const r = Math.min(reach, maxLength * tile / Math.max(1, h * (1 - up)));
     pen.setTransform(scale, 0, -r * scale, rise * scale, r * footY * scale, footY * (1 - rise) * scale);
     // Only what is above the foot: the rest is ground the sprite brings along.
-    const rows = MARGIN + o.h * (1 - up);
+    const rows = Math.min(o.h + margin * 2, margin + o.h * (1 - up)), cols = o.w + margin * 2;
     const sx = w / o.w, sy = h / o.h;
-    pen.drawImage(o.canvas, 0, 0, o.canvas.width, rows,
-      x - MARGIN * sx, y - MARGIN * sy, o.canvas.width * sx, rows * sy);
+    if (flip) pen.transform(-1, 0, 0, 1, 2 * x + w, 0);
+    pen.drawImage(o.canvas, cut ? cut.x : 0, cut ? cut.y : 0, cols, rows,
+      x - margin * sx, y - margin * sy, cols * sx, rows * sy);
     pen.globalAlpha = 1;
   }
 

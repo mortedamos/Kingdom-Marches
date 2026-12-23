@@ -39,7 +39,7 @@
 // thing that invalidates the precache -- unrelated to the game's own
 // GameConfig.build stamp, which exists for a human to read, not for cache
 // invalidation.
-const VERSION = "2026-12-22-drained-rivers";
+const VERSION = "2026-12-23-unit-animation";
 const SHELL_CACHE = `km-shell-${VERSION}`;
 
 // Exactly the <script src> list index.html loads, plus the handful of
@@ -63,6 +63,7 @@ const SHELL_FILES = [
   "/js/data/terrain.js",
   "/js/data/units.js",
   "/js/data/battle-fx.js",
+  "/js/data/unit-animations.js",
   "/js/data/sfx-actions.js",
   "/js/data/sfx-manifest.js",
   "/js/data/sprite-file-manifest.js",
@@ -101,6 +102,7 @@ const SHELL_FILES = [
   "/js/audio/sfx.js",
   "/js/ui/motion.js",
   "/js/ui/sprites.js",
+  "/js/ui/unitanim.js",
   "/js/ui/battlefx.js",
   "/js/ui/overlays.js",
   "/js/ui/mapstyle.js",

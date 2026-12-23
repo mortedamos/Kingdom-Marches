@@ -88,12 +88,15 @@ window.UI = window.UI || {};
         // see battlefx.js's makeAttack. A Double Strike's second hit arrives
         // with `start` in the future (evt.delayMs, see ai.js's
         // DOUBLE_STRIKE_FOLLOWUP_DELAY_MS) and stays unseen until then.
-        ...window.UI.battlefx.makeAttack(mount ? { ...evt, fxTypeId: mount.typeId } : evt, now),
+        ...window.UI.battlefx.makeAttack(mount ? { ...evt, fxTypeId: mount.typeId } : window.UI.unitanim.chooseAttack(evt), now),
         ampScale: 0.75 + Math.random() * 0.5,
         freq: 2.5 + Math.random() * 2.5,
         phase: Math.random() * Math.PI * 2,
         phase2: Math.random() * Math.PI * 2,
       });
+      // Units with drawn-out attacks finish what they are doing first, so the
+      // times above may move.
+      window.UI.unitanim.planAttack(activeCombatAnims[activeCombatAnims.length - 1]);
     }
     if (activeCombatAnims.length) {
       activeCombatAnims = activeCombatAnims.filter((a) => now < Math.max(a.endAt, a.start + ATTACK_ANIM_MS));
@@ -278,7 +281,9 @@ window.UI = window.UI || {};
     for (const evt of newEvents) {
       const stackIndex = activeFloatingTexts.filter(
         (f) => f.unit === evt.unit && now - f.start < FLOAT_TEXT_ANIM_MS).length;
-      activeFloatingTexts.push({ unit: evt.unit, text: evt.text, kind: evt.kind, start: now, stackIndex });
+      // Words about a fight wait until its blow has been seen to land.
+      const start = evt.kind === "action" ? now : window.UI.unitanim.wordsFrom(evt.unit, now);
+      activeFloatingTexts.push({ unit: evt.unit, text: evt.text, kind: evt.kind, start, stackIndex });
     }
     if (activeFloatingTexts.length) {
       activeFloatingTexts = activeFloatingTexts.filter((f) => now - f.start < FLOAT_TEXT_ANIM_MS);
@@ -506,6 +511,19 @@ window.UI = window.UI || {};
     updateTrowSequences(now);
   }
 
+  /** When an attack or death that has just happened will be SEEN, in ms from
+   *  now, or null if that is right away -- for its sound, see sfx.js's
+   *  setBattleClock. An attack sounds as the weapon lands or the shot leaves. */
+  function battleSoundWait({ unitId, action, x, y, delayMs }) {
+    const now = performance.now();
+    if (action === "attack") {
+      const a = activeCombatAnims.slice().reverse().find((c) => c.act && c.atkUnit.typeId === unitId && c.ax === x && c.ay === y && (c.delayMs || 0) === delayMs);
+      return a ? (a.isRanged ? a.start : a.hitAt) - now : null;
+    }
+    const e = activeDeathEffects.find((d) => d.unit.typeId === unitId && d.x === x && d.y === y);
+    return e && e.start - now > 200 ? e.start - now + 150 : null;
+  }
+
   /** Color/weight per floating-text `kind` (see engine/floatingtext.js's
    *  spawnFloatingText/spawnResourceGain call sites for which kind each
    *  event uses). "default" is the fallback for anything uncategorized. */
@@ -538,6 +556,7 @@ window.UI = window.UI || {};
     for (const f of activeFloatingTexts) {
       if (f.unit !== unit) continue;
       const age = now - f.start;
+      if (age < 0) continue;
       const t = age / FLOAT_TEXT_ANIM_MS;
       let alpha = 1;
       if (age < FLOAT_TEXT_FADE_IN_MS) alpha = age / FLOAT_TEXT_FADE_IN_MS;
@@ -684,6 +703,7 @@ window.UI = window.UI || {};
       const isDefender = a.defUnit === unit;
       if (!isAttacker && !isDefender) continue;
       if (isDefender && a.missed) continue;
+      if (isAttacker ? a.act : a.flinches) continue; // its own drawings show it, see unitanim.js
       const t = (now - (isAttacker ? a.start : a.hitAt)) / ATTACK_ANIM_MS;
       // t < 0: a delayed follow-up (Double Strike -- see updateCombatAnims'
       // own delayMs handling) that hasn't actually started yet -- must bail
@@ -722,6 +742,7 @@ window.UI = window.UI || {};
   function drawCombatSlashes(ctx, offsetX, offsetY, ts, now, isShown, posOf) {
     for (const a of activeCombatAnims) {
       if (now < a.start) continue;
+      if (!a.from) a.from = window.UI.unitanim.shotFrom(a);
       if (!isShown(a.ax, a.ay, a.atkUnit) && !isShown(a.dx, a.dy, a.defUnit)) continue;
       const u = a.atkUnit;
       if (!a.from) a.from = u && u.x === a.ax && u.y === a.ay && !u.carriedBy ? posOf(u) : { x: a.ax, y: a.ay };
@@ -809,9 +830,17 @@ window.UI = window.UI || {};
   /** Tints just the SPRITE's own opaque pixels (not the whole box) by
    *  compositing its tintedFrame over it at the given alpha. `frame`
    *  is the {sx,sy,sw,sh} source rect from sprites.currentFrame, or null to
-   *  fall back to a plain box tint. */
-  function tintSprite(ctx, image, frame, boxX, boxY, boxSize, color, alpha) {
+   *  fall back to a plain box tint. `pic` is an animated unit's drawing
+   *  (unitanim.js), used instead of both. */
+  function tintSprite(ctx, image, frame, boxX, boxY, boxSize, color, alpha, pic) {
     if (alpha <= 0) return;
+    if (pic) {
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      window.UI.unitanim.paint(ctx, pic, boxX, boxY, boxSize, tintedFrame(pic.sheet.image, window.UI.unitanim.frameOf(pic), color));
+      ctx.restore();
+      return;
+    }
     if (!image || !frame) { tintDrawnArea(ctx, boxX, boxY, boxSize, color, alpha); return; }
     ctx.save();
     ctx.globalAlpha = alpha;
@@ -819,7 +848,7 @@ window.UI = window.UI || {};
     ctx.restore();
   }
 
-  function drawConditionVisualEffects(ctx, unit, unitSprite, boxX, boxY, boxSize, now) {
+  function drawConditionVisualEffects(ctx, unit, unitSprite, boxX, boxY, boxSize, now, pic) {
     if (!unit.conditions) return;
     // A Treasure Trow's prank is already in game state, but its visuals wait
     // for their own beat in the reaction sequence (see updateTrowSequences).
@@ -835,36 +864,36 @@ window.UI = window.UI || {};
     // flickering/throbbing/pulsing.
     const reduced = window.UI.motion && window.UI.motion.isReduced();
     if (unit.conditions.zombie) {
-      tintSprite(ctx, image, frame, boxX, boxY, boxSize, ZOMBIE_TINT_COLOR, 0.45);
+      tintSprite(ctx, image, frame, boxX, boxY, boxSize, ZOMBIE_TINT_COLOR, 0.45, pic);
     }
     if (unit.conditions.burning) {
       const flicker = reduced ? 0.35 : 0.35 + 0.25 * Math.sin(now / 90 + phase) + 0.15 * Math.sin(now / 37 + phase * 1.7);
-      tintSprite(ctx, image, frame, boxX, boxY, boxSize, BURNING_TINT_COLOR, Math.max(0.15, Math.min(0.7, flicker)));
+      tintSprite(ctx, image, frame, boxX, boxY, boxSize, BURNING_TINT_COLOR, Math.max(0.15, Math.min(0.7, flicker)), pic);
     }
     if (unit.conditions.frozen) {
       const flicker = reduced ? 0.30 : 0.30 + 0.20 * Math.sin(now / 140 + phase * 1.3);
-      tintSprite(ctx, image, frame, boxX, boxY, boxSize, FROZEN_TINT_COLOR, Math.max(0.15, Math.min(0.55, flicker)));
+      tintSprite(ctx, image, frame, boxX, boxY, boxSize, FROZEN_TINT_COLOR, Math.max(0.15, Math.min(0.55, flicker)), pic);
     }
     if (unit.conditions.webbed) {
       // Slow, low-amplitude breathing rather than burning/frozen's shimmer --
       // a web is a physical binding, not an elemental effect, so it should
       // read as "stuck" rather than "flickering."
       const pulse = reduced ? 0.30 : 0.30 + 0.08 * Math.sin(now / 260 + phase);
-      tintSprite(ctx, image, frame, boxX, boxY, boxSize, WEB_TINT_COLOR, Math.max(0.22, Math.min(0.38, pulse)));
+      tintSprite(ctx, image, frame, boxX, boxY, boxSize, WEB_TINT_COLOR, Math.max(0.22, Math.min(0.38, pulse)), pic);
     }
     if (unit.conditions.poisoned) {
       // A queasy, uneven throb -- distinct from Web's slow steady pulse and
       // from Burning's fast flicker -- reads as "sickened," not "on fire"
       // or "bound."
       const throb = reduced ? 0.30 : 0.30 + 0.14 * Math.sin(now / 170 + phase) + 0.06 * Math.sin(now / 63 + phase * 2.1);
-      tintSprite(ctx, image, frame, boxX, boxY, boxSize, POISON_TINT_COLOR, Math.max(0.18, Math.min(0.5, throb)));
+      tintSprite(ctx, image, frame, boxX, boxY, boxSize, POISON_TINT_COLOR, Math.max(0.18, Math.min(0.5, throb)), pic);
     }
     if (unit.conditions.curse) {
       // Slow, deep-purple pulse -- a hex settling in rather than an
       // elemental effect, so it reads closer to Web's steady bind than to
       // Burning/Poison's frantic flicker.
       const pulse = reduced ? 0.28 : 0.28 + 0.12 * Math.sin(now / 300 + phase);
-      tintSprite(ctx, image, frame, boxX, boxY, boxSize, CURSE_TINT_COLOR, Math.max(0.16, Math.min(0.4, pulse)));
+      tintSprite(ctx, image, frame, boxX, boxY, boxSize, CURSE_TINT_COLOR, Math.max(0.16, Math.min(0.4, pulse)), pic);
     }
   }
 
@@ -2334,6 +2363,7 @@ window.UI = window.UI || {};
     tick,
     updateCombatAnims, updateAreaEffects, updateQuipBubbles, updateFloatingTexts, updateDeathEffects,
     updateChestDropEffects, chestDropOffsetFor,
+    battleSoundWait,
     isTrowSequenceActive, trowPoseAt, advanceTrowSequences, getActiveTrowSequences,
     drawAreaEffects, drawAreaEffectBox, drawCombatSlashes, drawCombatSlashAt,
     drawQuipBubble, drawFloatingTexts, drawDeathEffectAt,

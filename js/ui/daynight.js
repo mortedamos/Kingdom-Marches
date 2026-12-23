@@ -815,7 +815,8 @@
     // a little below centre, since a carried light is not a halo.
     const o = opts || {};
     const authored = o.spriteKey ? specFor(o.spriteKey) : SYNTHETIC;
-    const lamps = o.spriteKey ? frameSpecFor(o.spriteKey, o.frameIndex || 0) : null;
+    // An animated unit says itself where its light is (unitanim.js's lampOf).
+    const lamps = o.lamp ? { windows: [o.lamp] } : o.spriteKey ? frameSpecFor(o.spriteKey, o.frameIndex || 0) : null;
     // Once the fire has taken over, the authored lamp data stops applying.
     // Those points and that ambient value describe the unit's OWN light --
     // where a militia holds its torch, whether a wizard's staff washes the

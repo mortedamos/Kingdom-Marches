@@ -108,6 +108,12 @@ window.UI = window.UI || {};
     const legs = (end.x === unit.x && end.y === unit.y)
       ? path
       : path.concat([{ x: unit.x, y: unit.y }]);
+    // Units with real walking drawings walk by them -- see unitanim.js.
+    if (window.UI.unitanim.walk(unit, [{ x: unit._renderX, y: unit._renderY }].concat(legs.slice(1)), path[0])) {
+      unit._animStart = 0;
+      unit._walkLegs = null;
+      return;
+    }
     unit._walkLegs = legs;
     unit._walkLegIndex = 0;
     unit._walkStepMs = stepDurationFor(legs.length - 1);
@@ -140,18 +146,32 @@ window.UI = window.UI || {};
       // Position changed with no route behind it (teleport, gate jump, a
       // direct unit.x/unit.y write) -- glide from wherever it's currently
       // drawn (in case a prior animation was interrupted) to the new spot.
-      unit._walkLegs = null;
-      unit._animFromX = unit._renderX;
-      unit._animFromY = unit._renderY;
-      unit._animToX = unit.x;
-      unit._animToY = unit.y;
-      unit._animStart = now;
-      unit._walkStepMs = MOVE_ANIM_MS;
+      const from = { x: unit._lastLogicalX, y: unit._lastLogicalY };
       unit._lastLogicalX = unit.x;
       unit._lastLogicalY = unit.y;
+      if (Math.max(Math.abs(unit.x - from.x), Math.abs(unit.y - from.y)) === 1) {
+        beginWalk(unit, [from, { x: unit.x, y: unit.y }], now);
+      } else {
+        unit._walkLegs = null;
+        unit._animFromX = unit._renderX;
+        unit._animFromY = unit._renderY;
+        unit._animToX = unit.x;
+        unit._animToY = unit.y;
+        unit._animStart = now;
+        unit._walkStepMs = MOVE_ANIM_MS;
+      }
     }
+    const walking = window.UI.unitanim.position(unit);
+    if (walking) return walking;
     let bounce = 0;
-    if (unit._animStart) {
+    // Not on its way anywhere, so it stands on its tile. Matters for a game
+    // saved in the middle of a move: where the unit was drawn is saved with it,
+    // and so is a start time that means nothing in a new session.
+    if (!unit._animStart || unit._animStart > now) {
+      unit._animStart = 0;
+      unit._renderX = unit.x;
+      unit._renderY = unit.y;
+    } else {
       const legMs = unit._walkStepMs || MOVE_ANIM_MS;
       let t = Math.min(1, (now - unit._animStart) / legMs);
       // Advance through however many legs elapsed since the last frame --
@@ -456,6 +476,7 @@ window.UI = window.UI || {};
     const ts = Math.round(TILE_SIZE * (viewState.zoomLevel || 1));
     const now = performance.now();
     const waterFx = waterFrame(now); // once per frame -- see drawWaterTile
+    window.UI.unitanim.begin(now);
     overlays.tick(now);
     // Advance the eased day/night sky and clear last frame's light list
     // before any pass can push into it. Must run before the Cities pass,
@@ -1402,9 +1423,11 @@ window.UI = window.UI || {};
     // What lies on the ground under the units goes down first: their coloured
     // discs, then their shadows on top of those, so a shadow starts at the feet.
     const dying = overlays.getActiveDeathEffects().filter((e) => fxShown(e.x, e.y, e.unit)).map((e) => {
-      const pos = getVisualPos(e.unit);
-      return { e, x: (pos.x + 0.5) * ts + offsetX, y: (pos.y + 0.5) * ts + offsetY };
+      const pos = getVisualPos(e.unit), pic = window.UI.unitanim.pose(e.unit);
+      return { e, pic, x: (pos.x + 0.5 + (pic ? pic.dx : 0)) * ts + offsetX, y: (pos.y + 0.5 + (pic ? pic.dy : 0)) * ts + offsetY };
     });
+    // A body on the ground lies under whoever is still standing.
+    const fallen = ({ e }) => e.own && now - e.start > e.own.down;
     for (const { unit, race, scale, alpha, screenX, screenY } of unitsToDraw) {
       ctx.globalAlpha = alpha;
       drawUnitShadow(ctx, screenX, screenY, ts, race.color, scale, window.GameEngine.items.hasUniqueItem(unit));
@@ -1413,9 +1436,10 @@ window.UI = window.UI || {};
     for (const { e, x, y } of dying) window.UI.battlefx.drawDeathDisc(ctx, e, x, y, ts, now);
     castUnitShadows(unitsToDraw, dying, ts, now);
     shadows.finish(ctx);
+    for (const d of dying) if (fallen(d)) overlays.drawDeathEffectAt(ctx, d.e, d.x, d.y, ts, now);
 
     // Units, in the order and at the places layoutUnits settled on.
-    for (const { civ, unit, race, baseUnit, unitSprite, frame: f, scale, alpha: spriteAlpha, screenX, screenY, boxX, boxY, boxSize } of unitsToDraw) {
+    for (const { civ, unit, race, baseUnit, unitSprite, frame: f, pic, scale, alpha: spriteAlpha, screenX, screenY, boxX, boxY, boxSize } of unitsToDraw) {
       const initial = (baseUnit.label || "?").charAt(0).toUpperCase();
 
       overlays.drawLevelUpGlowBehind(ctx, unit, boxX, boxY, boxSize, now);
@@ -1431,7 +1455,8 @@ window.UI = window.UI || {};
         unitFrameIndex = unitSprite.manifest.layout === "vertical"
           ? Math.round(f.sy / f.sh)
           : Math.round(f.sx / f.sw);
-        ctx.drawImage(unitSprite.image, f.sx, f.sy, f.sw, f.sh, boxX, boxY, boxSize, boxSize);
+        if (pic) window.UI.unitanim.paint(ctx, pic, boxX, boxY, boxSize);
+        else ctx.drawImage(unitSprite.image, f.sx, f.sy, f.sw, f.sh, boxX, boxY, boxSize, boxSize);
       } else {
         // Fallback: a letter on the race-colored disc, outlined for contrast
         // now that there's no solid tile behind it to guarantee that.
@@ -1445,7 +1470,7 @@ window.UI = window.UI || {};
         ctx.fillText(initial, boxX + boxSize / 2, boxY + boxSize / 2);
       }
       ctx.restore();
-      overlays.drawConditionVisualEffects(ctx, unit, unitSprite, boxX, boxY, boxSize, now);
+      overlays.drawConditionVisualEffects(ctx, unit, unitSprite, boxX, boxY, boxSize, now, pic);
       // Shield of Xorthalos (items flags.flames): the bearer wears the flames too -- cosmetic,
       // no Burning condition and no damage.
       if (unit.conditions?.burning || window.GameEngine.items.itemFlag(unit, "flames")) overlays.drawFlameEffect(ctx, unit, boxX, boxY, boxSize, now);
@@ -1464,17 +1489,9 @@ window.UI = window.UI || {};
       window.UI.daynight.addUnitLight(unit, boxX, boxY, boxSize, ts, unitSprite && {
         spriteKey: `${unitSprite.key}/${unitSprite.variantNumber == null ? 1 : unitSprite.variantNumber}`,
         frameIndex: unitFrameIndex,
+        lamp: pic && window.UI.unitanim.lampOf(pic),
       });
-
-      // HP bar
-      if (unit.hp != null && unit.maxHp && unit.hp < unit.maxHp) {
-        const pct = Math.max(0, unit.hp / unit.maxHp);
-        const barW = boxSize - 4, barX = boxX + 2, barY = boxY + boxSize - 3;
-        ctx.fillStyle = "#400";
-        ctx.fillRect(barX, barY, barW, 2);
-        ctx.fillStyle = "#4caf50";
-        ctx.fillRect(barX, barY, barW * pct, 2);
-      }
+      drawHpBar(ctx, unit, boxX, boxY, boxSize, now);
       overlays.drawConditionBadges(ctx, unit, boxX, boxY, boxSize, ts);
       overlays.drawChannelStashLabel(ctx, unit, screenX, screenY, ts);
       overlays.drawLevelUpSparkles(ctx, unit, boxX, boxY, boxSize, now);
@@ -1489,7 +1506,14 @@ window.UI = window.UI || {};
 
     drawTrowGhosts(ctx, gameState, visible, offsetX, offsetY, ts, now);
     // Dying units, still part of the world: under the night, over the living.
-    for (const { e, x, y } of dying) overlays.drawDeathEffectAt(ctx, e, x, y, ts, now);
+    for (const d of dying) {
+      if (fallen(d)) continue;
+      overlays.drawDeathEffectAt(ctx, d.e, d.x, d.y, ts, now);
+      if (d.pic && now < d.e.start) {
+        const size = ts * 0.78 * d.e.scale;
+        drawHpBar(ctx, d.e.unit, d.x - size / 2, d.y + ts * 0.39 - size, size, now);
+      }
+    }
     drawTrowSight(ctx, gameState, visible, humanCivId, offsetX, offsetY, ts);
 
     // Ambient villager figures -- drawn after Cities/Structures/Units so
@@ -2157,12 +2181,16 @@ window.UI = window.UI || {};
         // isOwnHidden), and spectator mode (humanCivId null) shows everyone.
         if (unit.conditions?.hidden && humanCivId != null && unit.civId !== humanCivId) continue;
 
-        const visualPos = getVisualPos(unit);
-        const shake = overlays.getUnitShakeOffset(unit, ts, now);
-        const screenX = visualPos.x * ts + offsetX + shake.x;
-        const screenY = visualPos.y * ts + offsetY + shake.y;
-        const pad = ts * 0.11;
         const unitSprite = window.UI.sprites.pickUnit(unit.typeId, race.id, unit);
+        // Animated units (unitanim.js): `pic` is the drawing to show instead
+        // of the sprite's frame. Position first, the drawing depends on it.
+        window.UI.unitanim.meet(unit, unitSprite);
+        const visualPos = getVisualPos(unit);
+        const pic = window.UI.unitanim.pose(unit);
+        const shake = overlays.getUnitShakeOffset(unit, ts, now);
+        const screenX = visualPos.x * ts + offsetX + shake.x + (pic ? pic.dx * ts : 0);
+        const screenY = visualPos.y * ts + offsetY + shake.y + (pic ? pic.dy * ts : 0);
+        const pad = ts * 0.11;
         // A unit wearing another creature's body (an item shapeshift, e.g. a Human turned
         // Dire Wolf) can be a type whose art was never preloaded for this game's races --
         // load it on first sight; the next frames pick it up instead of the letter tile.
@@ -2177,7 +2205,7 @@ window.UI = window.UI || {};
         const normalSize = ts - pad * 2;
         const boxSize = normalSize * scale;
         out.push({
-          civ, unit, race, visualPos, unitSprite, scale, screenX, screenY, boxSize,
+          civ, unit, race, visualPos, unitSprite, pic, scale, screenX, screenY, boxSize,
           // Slight alpha reduction on OWN hidden units only (own units are
           // always fully visible to their own civ regardless of Hidden -- this
           // is a "notice at a glance which of my units are hidden" affordance,
@@ -2241,16 +2269,34 @@ window.UI = window.UI || {};
       else shadows.upright(sprite.image, frame, x, y, size, size, { alpha });
     };
     for (const u of unitsToDraw) {
+      if (u.pic) { window.UI.unitanim.castShadow(u.pic, u.boxX, u.boxY, u.boxSize, u.alpha); continue; }
       cast(u.baseUnit, u.unitSprite, u.frame, u.boxX, u.boxY + u.visualPos.bounce * ts, u.boxSize,
         u.screenX + ts / 2, u.screenY + ts * 0.8, u.alpha);
     }
-    for (const { e, x, y } of dying) {
+    for (const { e, pic, x, y } of dying) {
       const sprite = window.UI.sprites.pickUnit(e.unit.typeId, e.raceId, e.unit);
       if (!sprite) continue;
       const size = ts * 0.78 * e.scale;
+      if (pic && e.own) {
+        // The shadow of a body goes when the body does.
+        window.UI.unitanim.castShadow(pic, x - size / 2, y + ts * 0.39 - size, size, window.UI.battlefx.bodyLeft(e, now));
+        continue;
+      }
       cast(window.GameData.getUnit(e.unit.typeId), sprite, window.UI.sprites.currentFrame(sprite.manifest, "idle", e.unit),
         x - size / 2, y + ts * 0.39 - size, size, x, y + ts * 0.3, 1 - Math.max(0, Math.min(1, (now - e.start) / 260)));
     }
+  }
+
+  /** A thin bar at a unit's feet once it has been hurt. */
+  function drawHpBar(ctx, unit, boxX, boxY, boxSize, now) {
+    if (unit.hp == null || !unit.maxHp) return;
+    const hp = window.UI.unitanim.shownHp(unit, now);
+    if (hp >= unit.maxHp) return;
+    const barW = boxSize - 4, barX = boxX + 2, barY = boxY + boxSize - 3;
+    ctx.fillStyle = "#400";
+    ctx.fillRect(barX, barY, barW, 2);
+    ctx.fillStyle = "#4caf50";
+    ctx.fillRect(barX, barY, barW * Math.max(0, hp / unit.maxHp), 2);
   }
 
   /**

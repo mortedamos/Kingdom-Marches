@@ -292,8 +292,10 @@ window.UI = window.UI || {};
    * object and remembers it, so subsequent calls for the same object
    * always return the same variant (no per-frame flicker, no re-roll).
    * Omitting seed always returns variant 0.
+   * `prefer`: a file number to choose whenever the rules below allow it --
+   * the one picture of a unit that has been animated, see unitanim.js.
    */
-  function pick(key, seed) {
+  function pick(key, seed, prefer = null) {
     const entry = registry[key];
     if (!entry || entry.variants.length === 0) return null;
     if (entry.variants.length === 1) return entry.variants[0];
@@ -321,7 +323,8 @@ window.UI = window.UI || {};
           const filtered = entry.variants.filter((v) => (v.variantNumber % 2 === 1) === wantOdd);
           if (filtered.length > 0) pool = filtered;
         }
-        const chosen = pool[Math.floor(Math.random() * pool.length)];
+        const chosen = (prefer !== null && pool.find((v) => v.variantNumber === prefer))
+          || pool[Math.floor(Math.random() * pool.length)];
         cache.set(seed, entry.variants.indexOf(chosen));
       }
       return entry.variants[cache.get(seed)];
@@ -339,9 +342,10 @@ window.UI = window.UI || {};
    * always resolve through the fallback -- same as before this existed.
    */
   function pickUnit(unitId, raceId, seed) {
-    const qualified = pick(`unit/${unitId}/${raceId}`, seed);
+    const animated = window.UI.unitanim.preferredPicture(unitId);
+    const qualified = pick(`unit/${unitId}/${raceId}`, seed, animated);
     if (qualified) return qualified;
-    return pick(`unit/${unitId}`, seed);
+    return pick(`unit/${unitId}`, seed, animated);
   }
 
   /** Same race-qualified-first-then-shared-fallback pattern as pickUnit,

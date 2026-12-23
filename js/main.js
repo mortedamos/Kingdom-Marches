@@ -2231,6 +2231,7 @@
     // silently muting everything.
     window.SfxSystem.setVisibilityCheck((x, y) =>
       viewState.is3D || window.UI.render.isTileOnScreen(x, y, $("map-canvas"), gameState, viewState));
+    window.SfxSystem.setBattleClock(window.UI.overlays.battleSoundWait);
     window.MusicSystem.setVisibilityCheck((x, y) =>
       viewState.is3D || window.UI.render.isTileOnScreen(x, y, $("map-canvas"), gameState, viewState));
 
@@ -5385,8 +5386,24 @@
       if (trowHoldSince == null) trowHoldSince = Date.now();
       return Date.now() - trowHoldSince < TROW_HOLD_CAP_MS;
     }
+    // The same for units with drawn-out animation (js/ui/unitanim.js): the next
+    // one doesn't act while the player can still see an enemy walking up or any
+    // blow on its way. The player's own walks hold nothing up.
+    let fightHoldSince = null;
+    function unitsHoldingTurn() {
+      const seen = gameState.visibility[humanCivId];
+      const { map } = gameState;
+      const onScreen = (u) => u && (humanCivId == null || (seen && seen.has(u.y * map.width + u.x)))
+        && window.UI.render.isTileOnScreen(u.x, u.y, $("map-canvas"), gameState, viewState);
+      const holding = !viewState.is3D && window.UI.unitanim.holding((p) =>
+        (p.blow || p.unit.civId !== humanCivId) && (onScreen(p.unit) || onScreen(p.foe)));
+      if (!holding) { fightHoldSince = null; return false; }
+      if (fightHoldSince == null) fightHoldSince = Date.now();
+      return Date.now() - fightHoldSince < window.GameConfig.view.unitAnimation.turnHoldMs;
+    }
     function processBatch() {
       if (trowSequenceHoldingTurn()) { setTimeout(processBatch, 250); return; }
+      if (!spectatorMode && unitsHoldingTurn()) { setTimeout(processBatch, 100); return; }
       let stepResult;
       do {
         // Off-screen attack notice: checked

@@ -418,6 +418,17 @@ Subject description is what should win.
 
 ### Scope: idle only, for now
 
+**Update 2026-12-23: walking, attacks, hits and deaths now exist, but they are
+not generated.** They are made from a unit's existing idle picture by cutting
+it into parts and posing those in code (the `animate-unit` skill), baked into
+one sheet per unit in `assets/units/animated/`, and played by
+`js/ui/unitanim.js`. Nine units have them so far: archer, foehammer, cavalry,
+spearguard, raider, wizard, druid, bog witch, impaler, each for ONE of its
+pictures. So the advice below still holds: generate idle frames only. What
+helps the cutting most is a frame with the arms clear of the body and the
+hands and boots fully visible. The rest of this section describes the code as
+it was before.
+
 Confirmed by reading `render.js`: every sprite draw call in the entire
 renderer — terrain, resources, ruins, units, all of it — requests the
 `"idle"` animation explicitly. The only branch that isn't `"idle"` is city

@@ -70,6 +70,12 @@ window.SfxSystem = (function () {
   // or in a headless sim context that never registers one -- see
   // js/ui/render.js's isTileOnScreen for the actual on-screen test this wraps.
   let visibilityCheck = null;
+  // Optional ({raceId, unitId, action, x, y, delayMs}) -> ms until that attack
+  // or death is SEEN to happen, or null if it happens right away. Units with
+  // drawn-out animation walk up and wind up first (js/ui/unitanim.js), and a
+  // sound that doesn't wait for the blow gives it away.
+  let battleClock = null;
+  const BATTLE_LOOK_MS = 40; // the next frame has worked the fight out by then
 
   function effectiveVolume() {
     return muted ? 0 : masterVolume * sfxVolume;
@@ -244,9 +250,24 @@ window.SfxSystem = (function () {
    *  delayMs (optional): defers the whole call (variant pick, visibility
    *  check, and playback) by this many ms -- e.g. ai.js's death sfx, which
    *  wants to land a beat after the killing blow's own "attack" clip
-   *  instead of overlapping it. */
-  function playAction(raceId, unitId, action, x, y, delayMs) {
-    if (delayMs) { setTimeout(() => playAction(raceId, unitId, action, x, y), delayMs); return; }
+   *  instead of overlapping it. An attack or death that is shown later than
+   *  it happens waits for that instead -- see battleClock. */
+  function playAction(raceId, unitId, action, x, y, delayMs = 0) {
+    if (battleClock && x !== undefined && (action === "attack" || action === "death")) {
+      setTimeout(() => {
+        const wait = battleClock({ raceId, unitId, action, x, y, delayMs });
+        if (wait === null) setTimeout(() => playNow(raceId, unitId, action, x, y), Math.max(0, delayMs - BATTLE_LOOK_MS));
+        else playNow(raceId, unitId, action, x, y, wait);
+      }, BATTLE_LOOK_MS);
+      return;
+    }
+    if (delayMs) { setTimeout(() => playNow(raceId, unitId, action, x, y), delayMs); return; }
+    playNow(raceId, unitId, action, x, y);
+  }
+
+  /** `loudestIn`: ms from now at which the clip's loudest moment should fall
+   *  (js/data/unit-animations.js's SFX_LOUDEST_MS), instead of starting now. */
+  function playNow(raceId, unitId, action, x, y, loudestIn = null) {
     // Re-checked AFTER the delay resolves, not before it -- the point is
     // whether the window has focus when the clip would actually sound.
     if (focusSuspended) return;
@@ -267,9 +288,22 @@ window.SfxSystem = (function () {
     lastVariantPlayed[pairKey] = choice;
 
     const key = `${pairKey}_${choice}`;
-    const voice = acquireVoice(key);
     // variable playback speed to add variety to the oft-repeated sfx
-    voice.playbackRate = 0.8 + Math.random() * (1.7 - 0.8);
+    let rate = 0.8 + Math.random() * (1.7 - 0.8);
+    if (loudestIn !== null) {
+      const loudest = (window.GameData.SFX_LOUDEST_MS || {})[key] || 0;
+      // A clip that builds up for longer than there is time is played faster.
+      rate = Math.min(1.7, Math.max(rate, loudest / Math.max(50, loudestIn)));
+      const wait = loudestIn - loudest / rate;
+      if (wait > 10) { setTimeout(() => startClip(key, rate), wait); return; }
+    }
+    startClip(key, rate);
+  }
+
+  function startClip(key, rate) {
+    if (focusSuspended) return;
+    const voice = acquireVoice(key);
+    voice.playbackRate = rate;
     voice.volume = effectiveVolume();
     // Only ever rejects on an autoplay-policy block (no user gesture yet) --
     // not a missing-file signal, and nothing useful to do about it here.
@@ -449,6 +483,10 @@ window.SfxSystem = (function () {
    *  clear it (no gating -- every call plays regardless of position). */
   function setVisibilityCheck(fn) { visibilityCheck = fn || null; }
 
+  /** Public: register the function that says when a fight is seen to happen
+   *  (see battleClock). */
+  function setBattleClock(fn) { battleClock = fn || null; }
+
   /**
    * Public: build the clip index and preload the CRITICAL tier of clips for
    * `racesInPlay`, reporting (done, total) to onProgress as it goes, then
@@ -544,6 +582,7 @@ window.SfxSystem = (function () {
     setFocusSuspended,
     isFocusSuspended,
     setVisibilityCheck,
+    setBattleClock,
     getMasterVolume: () => masterVolume,
     getSfxVolume: () => sfxVolume,
   };

@@ -704,10 +704,12 @@ window.UI = window.UI || {};
   }
 
   function drawAttack(ctx, a, ax, ay, dx, dy, ts, now) {
+    if (a.ticks) now = window.UI.unitanim.onTick(); // in step with the unit that struck
     const t = now - a.start;
     if (t < 0 || now > a.endAt) return;
     const L = a.look;
-    if (a.isRanged) MOVES[L.move](ctx, a, ax, ay, dx, dy, ts, t);
+    if (a.ownWeapon) { /* the unit's own drawing shows the swing */ }
+    else if (a.isRanged) MOVES[L.move](ctx, a, ax, ay, dx, dy, ts, t);
     else {
       // Swings belong beside the target, even while the attacker is still
       // walking up to it.
@@ -782,19 +784,22 @@ window.UI = window.UI || {};
     const unit = evt.unit;
     const style = evt.drowned ? "sink" : D().UNITS[unit.typeId].deathFx || "fall";
     const look = D().DEATH_FX[style];
-    let start = now, dir = Math.random() < 0.5 ? -1 : 1;
+    let start = now, dir = Math.random() < 0.5 ? -1 : 1, struck = false;
     for (const a of attacks) {
       const near = Math.max(Math.abs(a.dx - evt.x), Math.abs(a.dy - evt.y)) <= 1;
       if (a.defUnit === unit || (!a.defUnit && near && a.start >= now)) {
         start = Math.max(start, a.hitAt);
-        if (Math.abs(a.nx) > 0.2) dir = Math.sign(a.nx); // falls away from the blow
+        if (Math.abs(a.nx) > 0.2) { dir = Math.sign(a.nx); struck = true; } // falls away from the blow
       } else if (a.atkUnit === unit) {
         start = Math.max(start, a.hitAt + 90); // struck down by the answer to its own attack
-        if (Math.abs(a.nx) > 0.2) dir = -Math.sign(a.nx);
+        if (Math.abs(a.nx) > 0.2) { dir = -Math.sign(a.nx); struck = true; }
       }
     }
-    return { ...evt, look, style, start, dir, endAt: start + look.ms,
+    const death = { ...evt, look, style, start, dir, endAt: start + look.ms,
       scale: window.UI.sprites.unitScale(unit), seed: Math.floor(Math.random() * 0x7fffffff) };
+    // An animated unit has a fall of its own; it sets `own` and moves the times.
+    window.UI.unitanim.planFall(death, struck ? -dir : 0);
+    return death;
   }
 
   /** The coloured oval under a dying unit, fading from the moment it falls.
@@ -813,10 +818,42 @@ window.UI = window.UI || {};
     ctx.restore();
   }
 
+  /** How much of a unit with a fall of its own is still to be seen, 0-1. */
+  function bodyLeft(e, now) {
+    return 1 - clamp01((now - e.start - e.own.fades) / (e.own.gone - e.own.fades));
+  }
+
+  /** A death that has been drawn out (unitanim.js): the drawings do the
+   *  falling, this adds the dust where the body meets the ground. */
+  function drawOwnDeath(ctx, e, pic, px, py, ts, now) {
+    const t = now - e.start, size = ts * 0.78 * e.scale, feetY = py + ts * 0.39, left = bodyLeft(e, now);
+    if (left > 0) {
+      ctx.save();
+      ctx.globalAlpha *= left;
+      window.UI.unitanim.paint(ctx, pic, px - size / 2, feetY - size, size);
+      ctx.restore();
+    }
+    const way = e.own.goes * (pic.flip ? -1 : 1);
+    e.own.lands.forEach(([at, much], i) => {
+      const along = i === e.own.lands.length - 1 ? 0.28 : 0.08;
+      burst(ctx, D().IMPACT_FX.dust, px + way * size * along, feetY - ts * 0.1, ts * Math.min(1.4, e.scale) * 0.8 * much, t - at, e.seed + i);
+    });
+    for (let i = 0; i < 12; i++) {
+      const k = (t - e.own.fades - rnd(e.seed, i + 500) * 250) / 1000;
+      if (k <= 0 || k >= 1) continue;
+      put(ctx, stamp("ash", e.look.ash[i % e.look.ash.length]),
+        px + way * (rnd(e.seed, i + 510) - 0.25) * size * 0.9 + Math.sin(k * 4 + i) * ts * 0.06,
+        feetY - ts * 0.05 - rnd(e.seed, i + 520) * ts * 0.18 - 0.5 * ts * k,
+        ts * lerp(0.04, 0.085, rnd(e.seed, i + 530)), 0, Math.min(1, k * 5) * (1 - k) * 0.95);
+    }
+  }
+
   /** (px, py) is the middle of the tile. */
   function drawDeath(ctx, e, px, py, ts, now) {
-    const t = now - e.start, L = e.look, calm = reduced();
     if (now > e.endAt) return;
+    const pic = window.UI.unitanim.pose(e.unit);
+    if (e.own && pic) { drawOwnDeath(ctx, e, pic, px, py, ts, window.UI.unitanim.onTick()); return; }
+    const t = now - e.start, L = e.look, calm = reduced();
     const sprite = window.UI.sprites.pickUnit(e.unit.typeId, e.raceId, e.unit);
     const size = ts * 0.78 * e.scale;
     const feetX = px, feetY = py + ts * 0.39;
@@ -851,7 +888,8 @@ window.UI = window.UI || {};
       ctx.translate(feetX, feetY - lift - (angle ? size * 0.12 : 0));
       ctx.rotate(angle);
       ctx.scale(sx, sy);
-      ctx.drawImage(sprite.image, f.sx, f.sy, f.sw, f.sh, -size / 2, -size + (angle ? size * 0.12 : 0), size, size);
+      if (pic) window.UI.unitanim.paint(ctx, pic, -size / 2, -size + (angle ? size * 0.12 : 0), size);
+      else ctx.drawImage(sprite.image, f.sx, f.sy, f.sw, f.sh, -size / 2, -size + (angle ? size * 0.12 : 0), size, size);
       ctx.restore();
     }
     if (t < 0) return;
@@ -880,5 +918,5 @@ window.UI = window.UI || {};
     }
   }
 
-  window.UI.battlefx = { makeAttack, drawAttack, makeDeath, drawDeathDisc, drawDeath, drawSpell, spellMs };
+  window.UI.battlefx = { makeAttack, drawAttack, makeDeath, drawDeathDisc, drawDeath, bodyLeft, drawSpell, spellMs };
 })();
